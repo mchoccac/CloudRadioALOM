@@ -1,0 +1,250 @@
+'use client';
+
+import { useState, useCallback, useRef, useEffect } from 'react';
+import { useAuth } from '../lib/AuthContext';
+
+import type { WsMessage } from '../lib/types';
+
+interface Props {
+  send: (msg: WsMessage) => void;
+}
+
+/**
+ * MicrophoneButton - Toggle ON/OFF for browser microphone.
+ *
+ * When activated:
+ * 1. Sends mic_on command via the status WebSocket
+ * 2. Opens a dedicated WebSocket connection to /ws/mic
+ * 3. Captures audio from browser mic via getUserMedia
+ * 4. Sends raw PCM 16-bit mono 44100Hz chunks to the server
+ *
+ * When deactivated:
+ * 1. Stops getUserMedia
+ * 2. Closes the mic WebSocket
+ * 3. Sends mic_off command via the status WebSocket
+ */
+export function MicrophoneButton({ send }: Props) {
+  const { hasPermission, authenticated } = useAuth();
+  const [active, setActive] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const micWsRef = useRef<WebSocket | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  
+  const [pushToTalk, setPushToTalk] = useState(false);
+
+  // Check if user has permission to use mic
+  const canUseMic = !authenticated || hasPermission('use_mic');
+
+  // Fetch settings to determine push-to-talk
+  useEffect(() => {
+    const fetchSettings = async () => {
+      try {
+        const res = await fetch('http://localhost:8000/api/settings/mic');
+        if (res.ok) {
+          const data = await res.json();
+          setPushToTalk(data.push_to_talk);
+        }
+      } catch (err) {
+        console.error('Failed to fetch mic settings:', err);
+      }
+    };
+    fetchSettings();
+  }, []);
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      stopMicCapture();
+    };
+  }, []);
+
+  const stopMicCapture = useCallback(() => {
+    // Stop audio processor
+    if (processorRef.current) {
+      processorRef.current.disconnect();
+      processorRef.current = null;
+    }
+
+    // Close audio context
+    if (audioContextRef.current) {
+      audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
+    }
+
+    // Stop media stream tracks
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach(track => track.stop());
+      mediaStreamRef.current = null;
+    }
+
+    // Close mic WebSocket
+    if (micWsRef.current) {
+      micWsRef.current.close();
+      micWsRef.current = null;
+    }
+  }, []);
+
+  const startMicCapture = useCallback(async () => {
+    try {
+      // Determine WebSocket URL for mic with JWT token if available
+      const token = localStorage.getItem('alom_access_token');
+      const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+      const WS_BASE = API_BASE.replace(/^http/, 'ws');
+      const micWsUrl = token ? `${WS_BASE}/ws/mic?token=${token}` : `${WS_BASE}/ws/mic`;
+
+      // Open dedicated WebSocket for mic audio
+      const micWs = new WebSocket(micWsUrl);
+      micWsRef.current = micWs;
+
+      // Wait for WebSocket to open
+      await new Promise<void>((resolve, reject) => {
+        micWs.onopen = () => resolve();
+        micWs.onerror = () => reject(new Error('Failed to connect mic WebSocket'));
+        // Timeout after 5 seconds
+        setTimeout(() => reject(new Error('Mic WebSocket connection timeout')), 5000);
+      });
+
+      // Get user media (mic)
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          sampleRate: 44100,
+          sampleSize: 16,
+          echoCancellation: true,
+          noiseSuppression: true,
+        }
+      });
+      mediaStreamRef.current = stream;
+
+      // Create audio context for processing
+      const audioContext = new AudioContext({
+        sampleRate: 44100,
+      });
+      audioContextRef.current = audioContext;
+
+      // Create source from mic stream
+      const source = audioContext.createMediaStreamSource(stream);
+
+      // Create script processor for PCM capture
+      // bufferSize: 4096 samples ~ 93ms at 44100Hz
+      const processor = audioContext.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
+
+      processor.onaudioprocess = (event) => {
+        const inputData = event.inputBuffer.getChannelData(0);
+        // Convert Float32 to Int16 PCM
+        const pcmData = new Int16Array(inputData.length);
+        for (let i = 0; i < inputData.length; i++) {
+          // Clamp to [-1, 1] and convert to Int16
+          const sample = Math.max(-1, Math.min(1, inputData[i]));
+          pcmData[i] = sample < 0 ? sample * 0x8000 : sample * 0x7FFF;
+        }
+
+        // Send PCM data via WebSocket if connected
+        if (micWsRef.current?.readyState === WebSocket.OPEN) {
+          micWsRef.current.send(pcmData.buffer);
+        }
+      };
+
+      // Connect: source -> processor -> audioContext.destination (no local playback)
+      source.connect(processor);
+      processor.connect(audioContext.destination);
+
+      setActive(true);
+      setError(null);
+      send({ action: 'mic_on' });
+
+    } catch (err) {
+      console.error('Failed to start mic capture:', err);
+      setError(err instanceof Error ? err.message : 'Failed to access microphone');
+      stopMicCapture();
+      setActive(false);
+    }
+  }, [send, stopMicCapture]);
+
+  const handleToggle = useCallback(() => {
+    if (active) {
+      // Deactivate mic
+      stopMicCapture();
+      setActive(false);
+      setError(null);
+      send({ action: 'mic_off' });
+    } else {
+      // Activate mic
+      startMicCapture();
+    }
+  }, [active, send, startMicCapture, stopMicCapture]);
+
+  // If user is authenticated but doesn't have use_mic permission, hide the button
+  if (authenticated && !canUseMic) {
+    return null;
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      {/* Toggle switch container */}
+      <button
+        onClick={pushToTalk ? undefined : handleToggle}
+        onMouseDown={pushToTalk ? () => { if (!active) startMicCapture(); } : undefined}
+        onMouseUp={pushToTalk ? () => { if (active) { stopMicCapture(); setActive(false); setError(null); send({ action: 'mic_off' }); } } : undefined}
+        onMouseLeave={pushToTalk ? () => { if (active) { stopMicCapture(); setActive(false); setError(null); send({ action: 'mic_off' }); } } : undefined}
+        className={`
+          relative flex items-center gap-2 px-4 py-2 rounded-lg font-bold text-sm
+          select-none transition-all duration-200
+          ${
+            active
+              ? 'bg-studio-danger text-white shadow-lg shadow-studio-danger/40'
+              : 'bg-studio-surface-2 text-studio-text-dim border border-studio-border hover:bg-studio-surface-3 hover:text-studio-text'
+          }
+        `}
+        title={active ? 'Click to deactivate MIC' : 'Click to activate MIC'}
+      >
+        {/* Mic icon */}
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill={active ? 'currentColor' : 'none'}
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+          <line x1="12" y1="19" x2="12" y2="23" />
+          <line x1="8" y1="23" x2="16" y2="23" />
+        </svg>
+
+        <span>{active ? 'ON AIR' : 'MIC'}</span>
+
+        {/* Toggle slider indicator */}
+        <span
+          className={`
+            ml-1 w-5 h-5 rounded-full flex items-center justify-center text-[10px]
+            transition-all duration-200
+            ${active ? 'bg-white text-studio-danger' : 'bg-studio-surface-1 text-studio-text-dim'}
+          `}
+        >
+          {active ? '●' : '○'}
+        </span>
+      </button>
+
+      {/* ON AIR label */}
+      {active && (
+        <span className="text-[10px] font-bold text-studio-danger uppercase tracking-widest animate-pulse">
+          🔴 ON AIR
+        </span>
+      )}
+
+      {/* Error message */}
+      {error && (
+        <span className="text-[10px] text-studio-danger max-w-[200px] truncate" title={error}>
+          ⚠️ {error}
+        </span>
+      )}
+    </div>
+  );
+}

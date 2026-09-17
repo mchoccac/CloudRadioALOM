@@ -1,0 +1,646 @@
+"""
+Scheduler module - inspired by ALOM scheduler.
+
+Handles time-based events and DTMF-triggered events:
+- Playing tracks/playlists at specific times
+- One-time scheduled ads with overlay (mix over current audio)
+- Generating playlists
+- Inserting ad blocks
+- Volume changes
+- Fade out/stop commands
+- DTMF tone-triggered events (via Redis Pub/Sub)
+"""
+
+import asyncio
+import json
+import logging
+import uuid
+from datetime import datetime, timedelta
+from typing import List, Optional, Dict, Any
+from dataclasses import dataclass, field
+
+from app.engine.radio_engine import get_engine
+from app.models.schemas import SchedulerEvent as SchedulerEventSchema
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ScheduledEvent:
+    """Internal representation of a scheduled event."""
+    id: str
+    name: str
+    action: str
+    filename: Optional[str]
+    hour: int
+    minute: int
+    second: int = 0
+    days_of_week: List[int] = field(default_factory=list)
+    scheduled_at: Optional[datetime] = None  # One-time exact datetime
+    end_date: Optional[datetime] = None
+    intro_file: Optional[str] = None
+    outro_file: Optional[str] = None
+    repeat_interval_min: Optional[int] = None
+    repeat_count: Optional[int] = None
+    enabled: bool = True
+    overlay: bool = False
+    playlist_volume: Optional[float] = None
+    do_not_run_if_stopped: bool = False
+    run_immediately: bool = False
+    pause_playlist: bool = False
+    shuffle_before_insert: bool = False
+    insert_position: str = "queue_after_current"
+    # ─── DTMF fields ────────────────────────────────────────────
+    trigger_type: str = "time"          # "time" | "dtmf"
+    dtmf_sequence: Optional[str] = None # Secuencia esperada (ej. "*45#")
+    dtmf_action: str = "play_local"     # Acción relay al disparar DTMF:
+                                        #   "play_local"     → relay_crossfade_to_local() ANTES de ejecutar
+                                        #   "return_to_relay" → relay_crossfade_to_relay() DESPUÉS de ejecutar
+                                        #   "none"           → No tocar el relay
+    # ─── Internal state ─────────────────────────────────────────
+    _repeat_remaining: Optional[int] = None
+    _executed: bool = False  # Track if one-time event has been executed
+
+
+class RadioScheduler:
+    """
+    Event scheduler for radio automation.
+
+    Supports two types of triggers:
+    - "time":  Traditional time-based events (recurring or one-time)
+    - "dtmf":  Events triggered by DTMF tone sequences detected in the
+               audio input stream. These are "armed" and wait for a
+               Redis Pub/Sub notification from the DTMFManager.
+
+    Architecture:
+      Time events:  Checked every 5s by _scheduler_loop → _check_events
+      DTMF events:  Listened via Redis Pub/Sub in _redis_dtmf_listener
+    """
+
+    def __init__(self):
+        self._events: List[ScheduledEvent] = []
+        self._running = False
+        self._task: Optional[asyncio.Task] = None
+        self._dtmf_listener_task: Optional[asyncio.Task] = None
+        self._manual_mode = False
+        # Redis connection for DTMF Pub/Sub (lazy-initialized)
+        self._redis_pubsub: Optional[Any] = None
+
+    # ─── Redis helpers ──────────────────────────────────────────
+
+    def _get_redis(self):
+        """Get or create a Redis connection for Pub/Sub."""
+        if self._redis_pubsub is None:
+            try:
+                import redis as redis_lib
+                from app.config import settings
+                self._redis_pubsub = redis_lib.Redis(
+                    host=settings.redis_host,
+                    port=settings.redis_port,
+                    decode_responses=True,
+                )
+            except Exception as e:
+                logger.error(f"Failed to connect to Redis for DTMF Pub/Sub: {e}")
+                self._redis_pubsub = None
+        return self._redis_pubsub
+
+    def _publish_dtmf_register(self, event_id: str, sequence: str):
+        """Publica un registro de secuencia DTMF en Redis para el DTMFManager."""
+        r = self._get_redis()
+        if r is None:
+            return
+        try:
+            payload = json.dumps({"event_id": event_id, "sequence": sequence})
+            r.publish("dtmf:register", payload)
+            logger.debug(f"Publicado dtmf:register para evento {event_id}: seq={sequence}")
+        except Exception as e:
+            logger.error(f"Error publicando dtmf:register: {e}")
+
+    def _publish_dtmf_unregister(self, event_id: str):
+        """Publica una baja de secuencia DTMF en Redis para el DTMFManager."""
+        r = self._get_redis()
+        if r is None:
+            return
+        try:
+            payload = json.dumps({"event_id": event_id})
+            r.publish("dtmf:unregister", payload)
+            logger.debug(f"Publicado dtmf:unregister para evento {event_id}")
+        except Exception as e:
+            logger.error(f"Error publicando dtmf:unregister: {e}")
+
+    # ─── Event management ───────────────────────────────────────
+
+    def add_event(self, event: SchedulerEventSchema) -> ScheduledEvent:
+        """Add a new scheduled event."""
+        se = ScheduledEvent(
+            id=event.id or str(uuid.uuid4()),
+            name=event.name,
+            action=event.action,
+            filename=event.filename,
+            hour=event.hour,
+            minute=event.minute,
+            second=event.second,
+            days_of_week=event.days_of_week,
+            scheduled_at=event.scheduled_at,
+            end_date=event.end_date,
+            intro_file=event.intro_file,
+            outro_file=event.outro_file,
+            repeat_interval_min=event.repeat_interval_min,
+            repeat_count=event.repeat_count,
+            enabled=event.enabled,
+            overlay=event.overlay,
+            playlist_volume=event.playlist_volume,
+            do_not_run_if_stopped=event.do_not_run_if_stopped,
+            run_immediately=event.run_immediately,
+            pause_playlist=event.pause_playlist,
+            shuffle_before_insert=event.shuffle_before_insert,
+            insert_position=event.insert_position,
+            # ─── DTMF ───────────────────────────────────────────
+            trigger_type=getattr(event, 'trigger_type', 'time'),
+            dtmf_sequence=getattr(event, 'dtmf_sequence', None),
+            _repeat_remaining=event.repeat_count,
+            _executed=False,
+        )
+        self._events.append(se)
+
+        # Si es un evento DTMF, registrarlo en caliente vía Redis
+        if se.trigger_type == "dtmf" and se.dtmf_sequence and se.enabled:
+            self._publish_dtmf_register(se.id, se.dtmf_sequence)
+
+        if se.scheduled_at:
+            logger.info(f"One-time event added: {se.name} at {se.scheduled_at}")
+        elif se.trigger_type == "dtmf":
+            logger.info(f"DTMF event added: {se.name} (seq={se.dtmf_sequence})")
+        else:
+            logger.info(f"Scheduler event added: {se.name} at {se.hour:02d}:{se.minute:02d}")
+        return se
+
+    def add_one_time_event(self, name: str, filename: str,
+                           scheduled_at: datetime, overlay: bool = True,
+                           intro_file: Optional[str] = None,
+                           outro_file: Optional[str] = None,
+                           end_date: Optional[datetime] = None,
+                           event_id: Optional[str] = None) -> ScheduledEvent:
+        """Add a one-time scheduled event (e.g., ad)."""
+        se = ScheduledEvent(
+            id=event_id or str(uuid.uuid4()),
+            name=name,
+            action="play",
+            filename=filename,
+            hour=scheduled_at.hour,
+            minute=scheduled_at.minute,
+            second=scheduled_at.second,
+            scheduled_at=scheduled_at,
+            end_date=end_date,
+            intro_file=intro_file,
+            outro_file=outro_file,
+            enabled=True,
+            overlay=overlay,
+            do_not_run_if_stopped=False,
+            run_immediately=False,
+            pause_playlist=False,
+            shuffle_before_insert=False,
+            insert_position="queue_after_current",
+            trigger_type="time",
+            _executed=False,
+        )
+        self._events.append(se)
+        logger.info(f"One-time event added: {name} at {scheduled_at}")
+        return se
+
+    def remove_event(self, event_id: str) -> bool:
+        """Remove an event by ID. Si es DTMF, dar de baja en Redis."""
+        for i, e in enumerate(self._events):
+            if e.id == event_id:
+                # Dar de baja en Redis si es DTMF
+                if e.trigger_type == "dtmf":
+                    self._publish_dtmf_unregister(event_id)
+                self._events.pop(i)
+                logger.info(f"Scheduler event removed: {e.name}")
+                return True
+        return False
+
+    def get_events(self) -> List[ScheduledEvent]:
+        """Get all scheduled events."""
+        return self._events
+
+    def set_manual_mode(self, manual: bool):
+        """Enable/disable manual mode."""
+        self._manual_mode = manual
+        logger.info(f"Scheduler manual mode: {'ON' if manual else 'OFF'}")
+
+    # ─── Lifecycle ──────────────────────────────────────────────
+
+    async def start(self):
+        """Start the scheduler loop and the DTMF Redis listener."""
+        if self._running:
+            return
+        self._running = True
+
+        # ─── Inicializar DTMF Manager del Engine ────────────────
+        try:
+            engine = get_engine()
+            engine.init_dtmf_manager()
+            logger.info("DTMFManager inicializado desde el Scheduler")
+        except Exception as e:
+            logger.error(f"Error inicializando DTMFManager: {e}")
+
+        # ─── Cargar eventos DTMF activos desde BD ───────────────
+        await self._load_active_dtmf_events()
+
+        # ─── Lanzar listener de Redis para DTMF ─────────────────
+        self._dtmf_listener_task = asyncio.create_task(self._redis_dtmf_listener())
+        logger.info("DTMF Redis listener iniciado")
+
+        # ─── Lanzar bucle de reloj para eventos de tiempo ───────
+        self._task = asyncio.create_task(self._scheduler_loop())
+        logger.info("Scheduler started")
+
+    async def _load_active_dtmf_events(self):
+        """
+        Consulta la base de datos y registra en el engine todos los
+        eventos activos con trigger_type == "dtmf".
+        """
+        try:
+            from app.database import get_session_sync
+            from app.models.models import SchedulerEventDB
+            from sqlalchemy import select
+
+            session_maker = get_session_sync()
+            async with session_maker() as session:
+                result = await session.execute(
+                    select(SchedulerEventDB).where(
+                        SchedulerEventDB.trigger_type == "dtmf",
+                        SchedulerEventDB.enabled == True,
+                    )
+                )
+                db_events = result.scalars().all()
+
+            engine = get_engine()
+            count = 0
+            for db_ev in db_events:
+                if db_ev.dtmf_sequence:
+                    engine.register_dtmf_event(db_ev.id, db_ev.dtmf_sequence)
+                    # También agregar a la lista interna del scheduler
+                    from app.models.schemas import SchedulerEvent as SchedulerEventSchema
+                    se = SchedulerEventSchema(
+                        id=db_ev.id,
+                        name=db_ev.name,
+                        action=db_ev.action,
+                        filename=db_ev.filename,
+                        hour=db_ev.hour,
+                        minute=db_ev.minute,
+                        second=db_ev.second,
+                        days_of_week=[i for i, c in enumerate(db_ev.days_of_week) if c == '1'],
+                        overlay=db_ev.overlay,
+                        enabled=db_ev.enabled,
+                        trigger_type="dtmf",
+                        dtmf_sequence=db_ev.dtmf_sequence,
+                    )
+                    self.add_event(se)
+                    count += 1
+
+            logger.info(f"Cargados {count} eventos DTMF activos desde la BD")
+        except Exception as e:
+            logger.error(f"Error cargando eventos DTMF activos: {e}")
+
+    async def stop(self):
+        """Stop the scheduler loop and DTMF listener."""
+        self._running = False
+        if self._task:
+            self._task.cancel()
+            self._task = None
+        if self._dtmf_listener_task:
+            self._dtmf_listener_task.cancel()
+            self._dtmf_listener_task = None
+        # Detener el DTMFManager del engine
+        try:
+            engine = get_engine()
+            engine.stop_dtmf_manager()
+        except Exception as e:
+            logger.error(f"Error deteniendo DTMFManager: {e}")
+        logger.info("Scheduler stopped")
+
+    # ─── Time-based scheduler loop ──────────────────────────────
+
+    async def check_missed_events(self):
+        """Check for missed recurring events (within last 5 minutes).
+        Should be called after loading events from database on startup."""
+        now = datetime.now()
+        for event in self._events:
+            if not event.enabled or event.scheduled_at is not None:
+                continue
+            if event.trigger_type == "dtmf":
+                continue  # Los eventos DTMF no se pierden, están armados
+            if not event.days_of_week:
+                continue
+            # Convert: our days_of_week uses 0=Sun..6=Sat, Python weekday() uses 0=Mon..6=Sun
+            py_weekday = (now.weekday() + 1) % 7
+            if py_weekday not in event.days_of_week:
+                continue
+            # Check if event time was within the last 5 minutes
+            event_seconds = event.hour * 3600 + event.minute * 60 + event.second
+            now_seconds = now.hour * 3600 + now.minute * 60 + now.second
+            diff_seconds = now_seconds - event_seconds
+            if 0 <= diff_seconds <= 300:  # Within last 5 minutes
+                logger.info(f"Missed recurring event detected: {event.name} at {event.hour:02d}:{event.minute:02d} (was {diff_seconds}s ago)")
+                engine = get_engine()
+                await self._execute_event(event, engine)
+                event._executed = True
+
+    async def _scheduler_loop(self):
+        """Main scheduler loop - checks every 5 seconds for one-time events."""
+        while self._running:
+            try:
+                now = datetime.now()
+                await self._check_events(now)
+                # Check every 5 seconds for one-time events with exact datetime
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Scheduler loop error: {e}")
+                await asyncio.sleep(5)
+
+    async def _check_events(self, now: datetime):
+        """Check if any time-based events should run at the current time.
+        Los eventos con trigger_type == "dtmf" son ignorados aquí porque
+        se manejan de forma reactiva vía Redis Pub/Sub."""
+        if self._manual_mode:
+            return
+
+        engine = get_engine()
+
+        # Reset _executed flag for recurring events when minute changes
+        for event in self._events:
+            if event.trigger_type == "dtmf":
+                continue  # No depende del reloj
+            if event.scheduled_at is None and event._executed:
+                if now.hour != event.hour or now.minute != event.minute:
+                    event._executed = False
+
+        for event in self._events:
+            if not event.enabled:
+                continue
+
+            # ── Ignorar eventos DTMF ────────────────────────────
+            # Estos eventos no dependen del reloj. Son disparados
+            # de forma reactiva por _redis_dtmf_listener() cuando
+            # el DTMFManager detecta la secuencia en el audio.
+            if event.trigger_type == "dtmf":
+                continue
+
+            # Check one-time events first (exact datetime match)
+            if event.scheduled_at is not None:
+                if event._executed:
+                    continue
+                # Check if scheduled time has passed (within 5 second window)
+                time_diff = (now - event.scheduled_at).total_seconds()
+                if 0 <= time_diff < 10:  # Within 10 second window
+                    await self._execute_event(event, engine)
+                    event._executed = True
+                    # Auto-disable after execution
+                    event.enabled = False
+                continue
+
+            # Check day of week for recurring events
+            if event.days_of_week:
+                # Convert: our days_of_week uses 0=Sun..6=Sat, Python weekday() uses 0=Mon..6=Sun
+                py_weekday = (now.weekday() + 1) % 7  # Convert to Sun=0..Sat=6
+                if py_weekday not in event.days_of_week:
+                    continue
+
+            # Check time for recurring events
+            if now.hour == event.hour and now.minute == event.minute:
+                if event._executed:
+                    continue
+                await self._execute_event(event, engine)
+                event._executed = True
+
+    # ─── DTMF Redis Listener ────────────────────────────────────
+
+    async def _redis_dtmf_listener(self):
+        """
+        Tarea asíncrona en segundo plano que se suscribe al canal
+        Redis "dtmf:match". Cuando el DTMFManager detecta una
+        secuencia válida, publica un mensaje JSON en este canal
+        con el formato: {"event_id": "...", "sequence": "...", "timestamp": ...}
+
+        El scheduler busca el evento por event_id y lo ejecuta
+        inmediatamente.
+        """
+        import redis.asyncio as redis_async
+        from app.config import settings
+
+        while self._running:
+            try:
+                r = redis_async.Redis(
+                    host=settings.redis_host,
+                    port=settings.redis_port,
+                    decode_responses=True,
+                )
+                pubsub = r.pubsub()
+                await pubsub.subscribe("dtmf:match")
+                logger.info("DTMF Redis listener suscrito al canal 'dtmf:match'")
+
+                async for message in pubsub.listen():
+                    if not self._running:
+                        break
+                    if message["type"] != "message":
+                        continue
+
+                    try:
+                        data = json.loads(message["data"])
+                        event_id = data.get("event_id")
+                        sequence = data.get("sequence", "")
+                        timestamp = data.get("timestamp", 0)
+
+                        logger.info(
+                            f"DTMF match recibido: event_id={event_id}, "
+                            f"sequence='{sequence}', timestamp={timestamp}"
+                        )
+
+                        # Buscar el evento en la lista interna
+                        event = None
+                        for ev in self._events:
+                            if ev.id == event_id:
+                                event = ev
+                                break
+
+                        if event is None:
+                            logger.warning(
+                                f"Evento DTMF no encontrado en scheduler: {event_id}"
+                            )
+                            continue
+
+                        if not event.enabled:
+                            logger.debug(
+                                f"Evento DTMF {event.name} está deshabilitado, ignorando"
+                            )
+                            continue
+
+                        engine = get_engine()
+
+                        # ─── Acción Relay según dtmf_action ──────────────
+                        # Antes de ejecutar el evento, si la acción es
+                        # "play_local", hacemos crossfade relay → local
+                        # para cortar la cadena nacional y reproducir
+                        # contenido local (ej. bloque comercial).
+                        if event.dtmf_action == "play_local":
+                            logger.info(
+                                f"[AUDITORÍA DTMF] Secuencia '{sequence}' "
+                                f"disparó evento '{event.name}' (id={event_id}). "
+                                f"Ejecutando relay_crossfade_to_local()"
+                            )
+                            engine.relay_crossfade_to_local()
+
+                        # Ejecutar el evento (reproducir contenido local)
+                        await self._execute_event(event, engine)
+
+                        # ─── Retorno a Relay ─────────────────────────────
+                        # Si la acción es "return_to_relay", después de
+                        # ejecutar el evento hacemos crossfade local → relay
+                        # para restaurar la cadena nacional.
+                        if event.dtmf_action == "return_to_relay":
+                            logger.info(
+                                f"[AUDITORÍA DTMF] Secuencia '{sequence}' "
+                                f"disparó retorno a relay desde evento "
+                                f"'{event.name}' (id={event_id}). "
+                                f"Ejecutando relay_crossfade_to_relay()"
+                            )
+                            engine.relay_crossfade_to_relay()
+
+                        # Si es un evento one-time (sin recurrencia),
+                        # marcarlo como ejecutado y deshabilitarlo
+                        if event.scheduled_at is not None:
+                            event._executed = True
+                            event.enabled = False
+                            logger.info(
+                                f"Evento DTMF one-time ejecutado: {event.name}"
+                            )
+
+                    except json.JSONDecodeError as e:
+                        logger.error(f"Error decodificando mensaje DTMF: {e}")
+                    except Exception as e:
+                        logger.error(f"Error procesando match DTMF: {e}")
+
+                await pubsub.close()
+                await r.aclose()
+
+            except redis_async.ConnectionError as e:
+                logger.error(f"Error de conexión Redis en DTMF listener: {e}")
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                logger.info("DTMF Redis listener cancelado")
+                break
+            except Exception as e:
+                logger.error(f"Error en DTMF Redis listener: {e}")
+                await asyncio.sleep(5)
+
+    # ─── Event execution ────────────────────────────────────────
+
+    async def _execute_event(self, event: ScheduledEvent, engine):
+        """Execute a scheduled event."""
+        logger.info(f"Executing scheduled event: {event.name} ({event.action})")
+
+        try:
+            if event.action == "play" and event.filename:
+                # Check do_not_run_if_stopped
+                if event.do_not_run_if_stopped and not engine.get_status().is_playing:
+                    logger.info(f"Skipping event {event.name}: playlist is stopped")
+                    return
+
+                # Play intro first if specified
+                if event.intro_file:
+                    logger.info(f"Playing intro: {event.intro_file}")
+                    engine.play_cart(event.intro_file)
+
+                if event.overlay:
+                    # Play as overlay (cart) - mixes over current audio
+                    logger.info(f"Playing overlay: {event.filename}")
+                    engine.play_cart(
+                        event.filename,
+                        duck_volume=event.playlist_volume,
+                        pause_playlist=event.pause_playlist
+                    )
+                else:
+                    # Add to queue and play
+                    logger.info(f"Inserting track/playlist: {event.filename}")
+                    engine.insert_track(
+                        event.filename,
+                        position=event.insert_position,
+                        run_immediately=event.run_immediately,
+                        shuffle=event.shuffle_before_insert,
+                        pause_playlist=event.pause_playlist
+                    )
+
+                # Play outro after a short delay if specified
+                if event.outro_file:
+                    async def _play_outro():
+                        await asyncio.sleep(2)
+                        engine.play_cart(event.outro_file)
+                    asyncio.create_task(_play_outro())
+
+            elif event.action == "stop":
+                engine.stop()
+
+            elif event.action == "fadeout":
+                engine.stop(fade_out_ms=3000)
+
+            elif event.action == "setvol":
+                if event.playlist_volume is not None:
+                    engine.set_volume(event.playlist_volume)
+
+            elif event.action == "next":
+                engine.next()
+
+            elif event.action == "pause":
+                engine.pause()
+
+            elif event.action == "say_time_temp":
+                # Trigger Time & Temp TTS announcement
+                logger.info(f"Executing Time & Temp announcement: {event.name}")
+                try:
+                    from app.database import get_session_sync
+                    from app.services.tts_announcer import get_tts_announcement
+
+                    session_maker = get_session_sync()
+                    async with session_maker() as session:
+                        wav_path, metadata, tts_config = await get_tts_announcement(session)
+
+                    if wav_path and tts_config:
+                        engine.play_tts_announcement(wav_path, config=tts_config)
+                        logger.info(f"Time & Temp announcement played: {metadata}")
+                    else:
+                        logger.error("Failed to generate Time & Temp announcement")
+                except Exception as e:
+                    logger.error(f"Error in say_time_temp event: {e}")
+
+            elif event.action == "generate":
+                # Placeholder for playlist generation
+                logger.info(f"Playlist generation requested: {event.filename}")
+
+            else:
+                logger.warning(f"Unknown scheduler action: {event.action}")
+
+        except Exception as e:
+            logger.error(f"Error executing event {event.name}: {e}")
+
+        # Handle repeat
+        if event.repeat_interval_min and event.repeat_count:
+            if event._repeat_remaining is not None:
+                event._repeat_remaining -= 1
+                if event._repeat_remaining <= 0:
+                    event._repeat_remaining = event.repeat_count  # Reset for next cycle
+
+
+# Singleton
+_scheduler_instance: Optional[RadioScheduler] = None
+
+
+def get_scheduler() -> RadioScheduler:
+    """Get or create the singleton scheduler instance."""
+    global _scheduler_instance
+    if _scheduler_instance is None:
+        _scheduler_instance = RadioScheduler()
+    return _scheduler_instance

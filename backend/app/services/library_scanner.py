@@ -1,0 +1,440 @@
+"""
+Music Library Scanner Service.
+
+Scans directories for audio files, extracts metadata using Mutagen,
+and stores/updates entries in the PostgreSQL database via SQLAlchemy.
+
+Inspired by ALOM Music Library functionality:
+- Scans folders recursively
+- Extracts ID3/FLAC/OGG/WMA/MP4 tags
+- Detects duration, bitrate, sample rate
+- Supports custom user fields
+- Can be scheduled via the scheduler system
+"""
+
+import logging
+import mimetypes
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import List, Optional, Set, Tuple
+import unicodedata
+
+import mutagen
+from mutagen.easyid3 import EasyID3
+from mutagen.flac import FLAC
+from mutagen.mp3 import MP3
+from mutagen.mp4 import MP4
+from mutagen.oggvorbis import OggVorbis
+from mutagen.wave import WAVE
+from sqlalchemy import select, or_, and_, func
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.models.models import MusicTrack, TrackTag
+
+logger = logging.getLogger(__name__)
+
+# Supported audio extensions and their Mutagen types
+SUPPORTED_EXTENSIONS = {
+    ".mp3": MP3,
+    ".flac": FLAC,
+    ".ogg": OggVorbis,
+    ".wav": WAVE,
+    ".m4a": MP4,
+    ".aac": MP4,
+    ".opus": OggVorbis,
+}
+
+
+class LibraryScanner:
+    """
+    Scans directories for audio files and manages the music library database.
+    
+    Usage:
+        scanner = LibraryScanner(db_session)
+        result = await scanner.scan_directory("/music/library")
+    """
+
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    async def scan_directory(
+        self,
+        path: str,
+        recursive: bool = True,
+        file_types: Optional[List[str]] = None,
+    ) -> dict:
+        """
+        Scan a directory for audio files and add/update them in the library.
+        
+        Args:
+            path: Directory path to scan
+            recursive: Whether to scan subdirectories
+            file_types: List of file extensions to include (e.g., [".mp3", ".flac"])
+            
+        Returns:
+            dict with scan results: scanned, added, updated, errors
+        """
+        if file_types is None:
+            file_types = list(SUPPORTED_EXTENSIONS.keys())
+
+        scan_path = Path(path)
+        if not scan_path.exists():
+            return {
+                "status": "error",
+                "scanned": 0,
+                "added": 0,
+                "updated": 0,
+                "errors": 0,
+                "message": f"Path does not exist: {path}",
+            }
+
+        scanned = 0
+        added = 0
+        updated = 0
+        errors = 0
+
+        # Collect all audio files (skip macOS junk files and hidden files)
+        audio_files: List[Path] = []
+        if recursive:
+            for f in scan_path.rglob("*"):
+                # Skip hidden files/dirs (starting with .) and macOS resource forks
+                if any(part.startswith(".") for part in f.parts):
+                    continue
+                # Skip macOS DS_Store and AppleDouble files
+                if f.name == ".DS_Store" or f.name.startswith("._"):
+                    continue
+                if f.is_file() and f.suffix.lower() in file_types:
+                    audio_files.append(f)
+        else:
+            for f in scan_path.iterdir():
+                if f.name == ".DS_Store" or f.name.startswith("._"):
+                    continue
+                if f.is_file() and f.suffix.lower() in file_types:
+                    audio_files.append(f)
+
+        logger.info(f"Found {len(audio_files)} audio files in {path}")
+
+        # Process each file
+        for file_path in audio_files:
+            try:
+                result = await self._process_file(file_path)
+                scanned += 1
+                if result == "added":
+                    added += 1
+                elif result == "updated":
+                    updated += 1
+            except Exception as e:
+                errors += 1
+                logger.error(f"Error processing {file_path}: {e}")
+
+        await self.db.commit()
+
+        return {
+            "status": "success",
+            "scanned": scanned,
+            "added": added,
+            "updated": updated,
+            "errors": errors,
+            "message": f"Scanned {scanned} files: {added} added, {updated} updated, {errors} errors",
+        }
+
+    async def _process_file(self, file_path: Path) -> str:
+        """
+        Process a single audio file: extract metadata and upsert into database.
+        
+        Returns: "added", "updated", or "skipped"
+        """
+        abs_path = str(file_path.absolute())
+        stat = file_path.stat()
+
+        # Check if file already exists in database
+        existing = await self._find_by_path(abs_path)
+
+        # Extract metadata
+        metadata = self._extract_metadata(file_path)
+
+        if existing:
+            # Update existing entry
+            for key, value in metadata.items():
+                setattr(existing, key, value)
+            existing.file_size = stat.st_size
+            existing.date_modified = datetime.utcnow()
+            return "updated"
+        else:
+            # Create new entry
+            track = MusicTrack(
+                filepath=abs_path,
+                filename=file_path.name,
+                file_extension=file_path.suffix.lower(),
+                file_size=stat.st_size,
+                **metadata,
+            )
+            self.db.add(track)
+            return "added"
+
+    def _extract_metadata(self, file_path: Path) -> dict:
+        """
+        Extract metadata from an audio file using Mutagen.
+        
+        Returns a dict of MusicTrack-compatible fields.
+        """
+        metadata = {
+            "artist": "Unknown Artist",
+            "title": file_path.stem,
+            "album": "",
+            "year": "",
+            "genre": "",
+            "comment": "",
+            "track_number": 0,
+            "duration": 0.0,
+            "bitrate": 0,
+            "sample_rate": 0,
+            "channels": 2,
+            "bpm": 0.0,
+            "rating": 0,
+            "waveform_peaks": [],
+        }
+
+        try:
+            ext = file_path.suffix.lower()
+            audio_class = SUPPORTED_EXTENSIONS.get(ext)
+
+            if audio_class is None:
+                return metadata
+
+            audio = audio_class(str(file_path))
+
+            # Duration
+            if hasattr(audio, "info") and hasattr(audio.info, "length"):
+                metadata["duration"] = float(audio.info.length)
+
+            # Bitrate
+            if hasattr(audio, "info") and hasattr(audio.info, "bitrate"):
+                metadata["bitrate"] = int(audio.info.bitrate)
+
+            # Sample rate
+            if hasattr(audio, "info") and hasattr(audio.info, "sample_rate"):
+                metadata["sample_rate"] = int(audio.info.sample_rate)
+
+            # Channels
+            if hasattr(audio, "info") and hasattr(audio.info, "channels"):
+                metadata["channels"] = int(audio.info.channels)
+
+            # Tags - handle different tag formats
+            if isinstance(audio, MP3):
+                self._extract_mp3_tags(audio, metadata)
+            elif isinstance(audio, FLAC):
+                self._extract_vorbis_tags(audio, metadata)
+            elif isinstance(audio, OggVorbis):
+                self._extract_vorbis_tags(audio, metadata)
+            elif isinstance(audio, MP4):
+                self._extract_mp4_tags(audio, metadata)
+
+            # Generate waveform peaks (skip for large scans to avoid slowdown)
+            # Waveform generation decodes the entire audio file, which is very slow
+            # for large libraries. We skip it here and provide a flat waveform.
+            # A separate endpoint can generate waveforms on demand.
+            metadata["waveform_peaks"] = [0.0] * 100
+
+        except Exception as e:
+            logger.warning(f"Could not extract metadata from {file_path}: {e}")
+
+        return metadata
+
+    def _extract_mp3_tags(self, audio: MP3, metadata: dict) -> None:
+        """Extract ID3 tags from MP3 file."""
+        try:
+            easy = EasyID3(str(audio.filename))
+            self._set_if_exists(metadata, "artist", easy, "artist")
+            self._set_if_exists(metadata, "title", easy, "title")
+            self._set_if_exists(metadata, "album", easy, "album")
+            self._set_if_exists(metadata, "genre", easy, "genre")
+            self._set_if_exists(metadata, "comment", easy, "comment")
+
+            # Year
+            if "date" in easy:
+                metadata["year"] = str(easy["date"][0])[:4]
+            elif "year" in easy:
+                metadata["year"] = str(easy["year"][0])[:4]
+
+            # Track number
+            if "tracknumber" in easy:
+                try:
+                    metadata["track_number"] = int(easy["tracknumber"][0].split("/")[0])
+                except (ValueError, IndexError):
+                    pass
+        except Exception:
+            pass
+
+    def _extract_vorbis_tags(self, audio, metadata: dict) -> None:
+        """Extract Vorbis comments from FLAC/OGG file."""
+        if not hasattr(audio, "tags") or audio.tags is None:
+            return
+
+        self._set_if_exists(metadata, "artist", audio.tags, "artist")
+        self._set_if_exists(metadata, "title", audio.tags, "title")
+        self._set_if_exists(metadata, "album", audio.tags, "album")
+        self._set_if_exists(metadata, "genre", audio.tags, "genre")
+        self._set_if_exists(metadata, "comment", audio.tags, "description")
+
+        if "date" in audio.tags:
+            metadata["year"] = str(audio.tags["date"][0])[:4]
+
+        if "tracknumber" in audio.tags:
+            try:
+                metadata["track_number"] = int(audio.tags["tracknumber"][0].split("/")[0])
+            except (ValueError, IndexError):
+                pass
+
+    def _extract_mp4_tags(self, audio: MP4, metadata: dict) -> None:
+        """Extract tags from M4A/AAC file."""
+        if not hasattr(audio, "tags") or audio.tags is None:
+            return
+
+        if "\xa9ART" in audio.tags:
+            metadata["artist"] = str(audio.tags["\xa9ART"][0])
+        if "\xa9nam" in audio.tags:
+            metadata["title"] = str(audio.tags["\xa9nam"][0])
+        if "\xa9alb" in audio.tags:
+            metadata["album"] = str(audio.tags["\xa9alb"][0])
+        if "\xa9gen" in audio.tags:
+            metadata["genre"] = str(audio.tags["\xa9gen"][0])
+        if "\xa9day" in audio.tags:
+            metadata["year"] = str(audio.tags["\xa9day"][0])[:4]
+        if "trkn" in audio.tags:
+            try:
+                metadata["track_number"] = int(audio.tags["trkn"][0][0])
+            except (ValueError, IndexError):
+                pass
+
+    @staticmethod
+    def _set_if_exists(metadata: dict, key: str, tags, tag_key: str) -> None:
+        """Set a metadata field if the tag key exists."""
+        if tag_key in tags and tags[tag_key]:
+            metadata[key] = str(tags[tag_key][0])
+
+    async def _find_by_path(self, filepath: str) -> Optional[MusicTrack]:
+        """Find a track by its filepath."""
+        result = await self.db.execute(
+            select(MusicTrack).where(MusicTrack.filepath == filepath)
+        )
+        return result.scalar_one_or_none()
+
+    async def search_tracks(
+        self,
+        query: str = "",
+        artist: Optional[str] = None,
+        title: Optional[str] = None,
+        genre: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Tuple[List[MusicTrack], int]:
+        """
+        Search tracks by various criteria (like ALOM Search).
+        
+        Returns (tracks, total_count).
+        """
+        # Use selectinload to eagerly load tags relationship,
+        # preventing MissingGreenlet errors when Pydantic serializes
+        stmt = select(MusicTrack).options(selectinload(MusicTrack.tags))
+
+        conditions = []
+        if query:
+            # Normalize query to remove accents and convert to lowercase
+            normalized_query = unicodedata.normalize('NFD', query)
+            normalized_query = ''.join(c for c in normalized_query if unicodedata.category(c) != 'Mn').lower()
+            
+            words = [w for w in normalized_query.split() if w.strip()]
+            word_conditions = []
+            
+            def unaccent(col):
+                # Replace common accented characters in the database column
+                return func.translate(func.lower(col), 'áéíóúÁÉÍÓÚñÑüÜ', 'aeiouaeiounnuu')
+                
+            for word in words:
+                like_pattern = f"%{word}%"
+                word_conditions.append(
+                    or_(
+                        unaccent(MusicTrack.artist).like(like_pattern),
+                        unaccent(MusicTrack.title).like(like_pattern),
+                        unaccent(MusicTrack.album).like(like_pattern),
+                        unaccent(MusicTrack.genre).like(like_pattern),
+                        unaccent(MusicTrack.filename).like(like_pattern),
+                        unaccent(MusicTrack.filepath).like(like_pattern),
+                    )
+                )
+            if word_conditions:
+                conditions.append(and_(*word_conditions))
+                
+        if artist:
+            conditions.append(MusicTrack.artist.ilike(f"%{artist}%"))
+        if title:
+            conditions.append(MusicTrack.title.ilike(f"%{title}%"))
+        if genre:
+            conditions.append(MusicTrack.genre.ilike(f"%{genre}%"))
+        if tags:
+            # Search tracks that have ALL specified tags
+            for tag_name in tags:
+                tag_subq = select(TrackTag.track_id).where(TrackTag.name == tag_name)
+                conditions.append(MusicTrack.id.in_(tag_subq))
+
+        if conditions:
+            stmt = stmt.where(*conditions)
+
+        # Count total
+        count_stmt = stmt.with_only_columns(MusicTrack.id)
+        total_result = await self.db.execute(count_stmt)
+        total = len(total_result.all())
+
+        # Paginate
+        offset = (page - 1) * page_size
+        stmt = stmt.offset(offset).limit(page_size).order_by(MusicTrack.artist, MusicTrack.title)
+
+        result = await self.db.execute(stmt)
+        tracks = list(result.scalars().all())
+
+        return tracks, total
+
+    async def get_track_by_id(self, track_id: str) -> Optional[MusicTrack]:
+        """Get a single track by its ID."""
+        result = await self.db.execute(
+            select(MusicTrack)
+            .options(selectinload(MusicTrack.tags))
+            .where(MusicTrack.id == track_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def update_track_playcount(self, track_id: str) -> None:
+        """Increment playcount and update last_played timestamp."""
+        track = await self.get_track_by_id(track_id)
+        if track:
+            track.playcount += 1
+            track.last_played = datetime.utcnow()
+            await self.db.commit()
+
+    async def get_statistics(self) -> dict:
+        """Get library statistics (total tracks, total duration, etc.)."""
+        result = await self.db.execute(select(MusicTrack))
+        all_tracks = list(result.scalars().all())
+
+        total_tracks = len(all_tracks)
+        total_duration = sum(t.duration for t in all_tracks)
+        total_size = sum(t.file_size for t in all_tracks)
+        total_playcount = sum(t.playcount for t in all_tracks)
+
+        # Genre distribution
+        genres = {}
+        for t in all_tracks:
+            if t.genre:
+                genres[t.genre] = genres.get(t.genre, 0) + 1
+
+        return {
+            "total_tracks": total_tracks,
+            "total_duration_seconds": total_duration,
+            "total_size_bytes": total_size,
+            "total_playcount": total_playcount,
+            "genre_distribution": genres,
+        }

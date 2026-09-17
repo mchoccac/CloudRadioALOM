@@ -1,0 +1,130 @@
+# docker-compose.yml for Cloud Radio ALOM (Cloud/Native version)
+# No local audio hardware required - MIC comes from browser via WebSocket
+# Audio output uses fakesink (no local playback needed)
+# Build images first:
+#   docker build -t cloud-radio-alom-backend:v1.0.0 ./backend
+#   docker build -t cloud-radio-alom-frontend:v1.0.0 -f frontend/Dockerfile ./frontend
+# Then run: docker compose up
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: cloud-radio-alom-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "${DB_PORT}:5432"
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  icecast:
+    image: infiniteproject/icecast:latest
+    container_name: cloud-radio-alom-icecast
+    ports:
+      - "${ICECAST_PORT}:8000"
+    environment:
+      - ICECAST_SOURCE_PASSWORD=${ICECAST_PASSWORD}
+      - ICECAST_ADMIN_PASSWORD=${ICECAST_PASSWORD}
+      - ICECAST_PASSWORD=${ICECAST_PASSWORD}
+      - ICECAST_RELAY_PASSWORD=${ICECAST_PASSWORD}
+      - ICECAST_HOSTNAME=cloudradio.local
+      - ICECAST_LOCATION=Cloud Radio
+      - ICECAST_ADMIN_EMAIL=icemaster@localhost
+      - ICECAST_MAX_CLIENTS=${ICECAST_MAX_CLIENTS}
+      - ICECAST_MAX_SOURCES=${ICECAST_MAX_SOURCES}
+      - ICECAST_ADMIN_USERNAME=${ICECAST_ADMIN_USERNAME}
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: cloud-radio-alom-redis
+    command: redis-server --appendonly yes
+    ports:
+      - "${REDIS_PORT}:6379"
+    volumes:
+      - ./redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  backend:
+    image: cloud-radio-alom-backend:v1.0.0
+    container_name: cloud-radio-alom-backend
+    ports:
+      - "${STREAM_PORT}:8000"
+    volumes:
+      - ./audio:/audio
+      - ./archive:/archive
+      - ./backend:/app
+      - ./tts_models:/usr/share/piper/voices
+      - /media/BACKUP/001_mchoc/MusicaVideo/MiMusica/:/musica:ro
+
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      - TZ=${TZ}
+      - AUDIO_DIR=${AUDIO_DIR}
+      - STREAM_HOST=${STREAM_HOST}
+      - STREAM_PORT=${STREAM_PORT}
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT}
+      - DB_USER=${POSTGRES_USER}
+      - DB_PASSWORD=${POSTGRES_PASSWORD}
+      - DB_NAME=${POSTGRES_DB}
+      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_PORT=${REDIS_PORT}
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:${STREAM_PORT}/api/status').read()\"" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  uat-tests:
+    profiles: ["tests"]
+    build:
+      context: ./UAT
+      dockerfile: Dockerfile
+    image: cloud-radio-alom-uat-tests:v1.0.0
+    container_name: cloud-radio-alom-uat-tests
+    volumes:
+      - ./backend:/app
+      - ./UAT:/uat
+    environment:
+      - AUDIO_DIR=/uat/test_audio
+      - ARCHIVE_DIR=/uat/test_archive
+    # Sin depends_on: db, redis — usa SQLite + fakeredis (autónomo)
+
+  frontend:
+    image: cloud-radio-alom-frontend:v1.0.0
+    container_name: cloud-radio-alom-frontend
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend/src:/app/src
+      - ./audio:/audio
+      - ./frontend/public:/app/public
+      - /media/BACKUP/001_mchoc/MusicaVideo/MiMusica/:/musica:ro
+    depends_on:
+      - backend
+    environment:
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+      - NEXT_PUBLIC_WS_URL=${NEXT_PUBLIC_WS_URL}
+      - WATCHPACK_POLLING=${WATCHPACK_POLLING}
+    restart: unless-stopped

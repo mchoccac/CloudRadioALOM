@@ -1,0 +1,218 @@
+"""
+Archive API Router - List and download stream archive recordings.
+
+Endpoints:
+    GET /api/archive/files       - List all archive files
+    GET /api/archive/download/{filename} - Download an archive file
+    POST /api/archive/toggle     - Start/stop the stream archiver
+"""
+
+import os
+import re
+import logging
+from pathlib import Path
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from pydantic import BaseModel
+
+from app.config import settings
+from app.database import get_session
+from app.models.models import AppSetting
+from app.services.stream_archiver import get_archiver, FORMAT_CONFIG
+from app.engine.radio_engine import get_engine
+from app.redis_client import get_redis
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/archive", tags=["archive"])
+
+
+class ArchiveToggleRequest(BaseModel):
+    enabled: bool
+
+
+# ─── Helpers: read settings from DB/Redis ────────────────────────────────
+
+
+async def _get_archive_enabled(db: AsyncSession) -> bool:
+    """Get archive enabled from DB, fallback to True."""
+    result = await db.execute(
+        select(AppSetting).where(AppSetting.key == "archive_enabled")
+    )
+    setting = result.scalar_one_or_none()
+    if setting and setting.value:
+        return setting.value.lower() == "true"
+    return True
+
+
+async def _get_retention_days(db: AsyncSession) -> int:
+    """Get archive retention days from DB, fallback to 30."""
+    result = await db.execute(
+        select(AppSetting).where(AppSetting.key == "archive_retention_days")
+    )
+    setting = result.scalar_one_or_none()
+    if setting and setting.value:
+        try:
+            return int(setting.value)
+        except ValueError:
+            pass
+    return 30
+
+
+async def _get_archive_format() -> str:
+    """Get archive format from Redis, fallback to 'mp3'."""
+    fmt = "mp3"
+    try:
+        redis = get_redis()
+        if redis:
+            val = await redis.get("archive_format")
+            if val:
+                if isinstance(val, (bytes, bytearray)):
+                    fmt = val.decode()
+                else:
+                    fmt = str(val)
+    except Exception:
+        pass
+    return fmt
+
+
+async def _get_archive_bitrate() -> int:
+    """Get archive bitrate from Redis, fallback to 128000."""
+    bitrate = 128000
+    try:
+        redis = get_redis()
+        if redis:
+            val = await redis.get("archive_bitrate")
+            if val:
+                bitrate = int(val)
+    except Exception:
+        pass
+    return bitrate
+
+
+async def _set_archive_enabled(db: AsyncSession, enabled: bool):
+    """Persist archive_enabled to DB and Redis."""
+    str_val = "true" if enabled else "false"
+    # Upsert DB
+    result = await db.execute(
+        select(AppSetting).where(AppSetting.key == "archive_enabled")
+    )
+    setting = result.scalar_one_or_none()
+    if setting:
+        setting.value = str_val
+    else:
+        setting = AppSetting(key="archive_enabled", value=str_val, description="Enable stream recording")
+        db.add(setting)
+    await db.commit()
+    # Update Redis
+    try:
+        redis = get_redis()
+        if redis:
+            await redis.set("archive_enabled", str_val)
+    except Exception:
+        pass
+
+
+def _build_archive_pattern(fmt: str) -> str:
+    """Build regex pattern for archive filenames with the given format."""
+    ext = FORMAT_CONFIG.get(fmt, FORMAT_CONFIG["mp3"])[2]
+    ext_escaped = ext.replace(".", r"\.")
+    return rf"radio_archive_\d{{4}}-\d{{2}}-\d{{2}}_\d{{2}}-\d{{2}}-\d{{2}}{ext_escaped}"
+
+
+# ─── Endpoints ───────────────────────────────────────────────────────────
+
+
+@router.get("/files")
+async def list_archive_files(db: AsyncSession = Depends(get_session)):
+    """List all archive recording files."""
+    retention_days = await _get_retention_days(db)
+    archive_fmt = await _get_archive_format()
+    archive_bitrate = await _get_archive_bitrate()
+    archive_enabled = await _get_archive_enabled(db)
+    archive_dir = Path(settings.archive_dir)
+    if not archive_dir.exists():
+        return {
+            "files": [],
+            "total": 0,
+            "total_size_mb": "0.00",
+            "retention_days": retention_days,
+            "archive_enabled": archive_enabled,
+            "archive_format": archive_fmt,
+            "archive_bitrate": archive_bitrate,
+        }
+
+    # Build pattern that matches any known format extension
+    # Matches: radio_archive_2026-07-02_15-32-17_a1b2c3d4.mp3
+    all_exts = "|".join(
+        re.escape(cfg[2]) for cfg in FORMAT_CONFIG.values()
+    )
+    pattern = rf"radio_archive_\d{{4}}-\d{{2}}-\d{{2}}_\d{{2}}-\d{{2}}-\d{{2}}_[a-f0-9]{{8}}(?:{all_exts})"
+
+    files = []
+    total_size = 0
+
+    for f in sorted(archive_dir.iterdir(), key=lambda x: x.name, reverse=True):
+        if f.is_file() and re.match(pattern, f.name):
+            size = f.stat().st_size
+            if size == 0:
+                continue  # Skip corrupt 0-byte files
+            total_size += size
+            # Parse date from filename: radio_archive_2026-07-02_11-00-00.mp3
+            parts = f.stem.split("_")
+            date_part = parts[2] if len(parts) > 2 else ""
+            time_part = parts[3].replace("-", ":") if len(parts) > 3 else ""
+            files.append({
+                "filename": f.name,
+                "date": date_part,
+                "time": time_part,
+                "size_bytes": size,
+                "size_mb": f"{size / (1024*1024):.2f}",
+                "url": f"/api/archive/download/{f.name}",
+            })
+
+    return {
+        "files": files,
+        "total": len(files),
+        "total_size_mb": f"{total_size / (1024*1024):.2f}",
+        "retention_days": retention_days,
+        "archive_enabled": archive_enabled,
+        "archive_format": archive_fmt,
+        "archive_bitrate": archive_bitrate,
+    }
+
+
+@router.get("/download/{filename:path}")
+async def download_archive_file(filename: str):
+    """Download an archive recording file."""
+    filepath = os.path.join(settings.archive_dir, filename)
+    if not os.path.isfile(filepath):
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(filepath, filename=filename, media_type="audio/mpeg")
+
+
+@router.post("/toggle")
+async def toggle_archive(
+    request: ArchiveToggleRequest,
+    db: AsyncSession = Depends(get_session),
+):
+    """Start or stop the stream archiver."""
+    archiver = get_archiver()
+    engine = get_engine()
+
+    if request.enabled:
+        if archiver._running:
+            return {"enabled": True, "message": "Archive already running"}
+        archiver.start(engine)
+        await _set_archive_enabled(db, True)
+        logger.info("Stream archive toggled ON via API")
+        return {"enabled": True, "message": "Archive started"}
+    else:
+        if not archiver._running:
+            return {"enabled": False, "message": "Archive already stopped"}
+        await archiver.stop()
+        await _set_archive_enabled(db, False)
+        logger.info("Stream archive toggled OFF via API")
+        return {"enabled": False, "message": "Archive stopped"}

@@ -1,0 +1,245 @@
+'use client';
+
+import React, { useState, useEffect, useCallback } from 'react';
+import { Power, Settings2, Clock, ListOrdered, Save, RefreshCw, Layers } from 'lucide-react';
+import { useAuth } from '../../lib/AuthContext';
+import { AutoDJStatus, AutoDJSettings } from '../../lib/types';
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+
+export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
+  const { accessToken } = useAuth();
+  
+  const [status, setStatus] = useState<AutoDJStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  
+  // Local state for editing settings
+  const [clockStr, setClockStr] = useState('A, B, C');
+  const [minQueue, setMinQueue] = useState(3);
+
+  const fetchStatus = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError('');
+      const res = await fetch(`${API_BASE}/api/auto-dj/status`, {
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      });
+      if (!res.ok) throw new Error('Failed to fetch Auto-DJ status');
+      const data: AutoDJStatus = await res.json();
+      setStatus(data);
+      setClockStr(data.clock.join(', '));
+      setMinQueue(data.min_queue_size);
+    } catch (err: any) {
+      setError(err.message || 'Error fetching status');
+    } finally {
+      setLoading(false);
+    }
+  }, [accessToken]);
+
+  useEffect(() => {
+    fetchStatus();
+    // Poll status every 5 seconds to show queue length and current category changes
+    const interval = setInterval(fetchStatus, 5000);
+    return () => clearInterval(interval);
+  }, [fetchStatus]);
+
+  const handleToggle = async () => {
+    try {
+      setLoading(true);
+      const res = await fetch(`${API_BASE}/api/auto-dj/toggle`, {
+        method: 'POST',
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      });
+      if (!res.ok) throw new Error('Failed to toggle Auto-DJ');
+      
+      const data = await res.json();
+      if (status) {
+        setStatus({ ...status, enabled: data.enabled });
+      } else {
+        await fetchStatus();
+      }
+    } catch (err: any) {
+      setError(err.message || 'Error toggling Auto-DJ');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSaveSettings = async () => {
+    try {
+      setSaving(true);
+      setError('');
+      
+      // Parse clock string (e.g. "A, B, A, C" -> ["A", "B", "A", "C"])
+      const clockArray = clockStr
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter((s) => s.length > 0);
+        
+      if (clockArray.length === 0) {
+        throw new Error('Format clock cannot be empty');
+      }
+
+      const res = await fetch(`${API_BASE}/api/auto-dj/settings`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
+        body: JSON.stringify({
+          enabled: status?.enabled ?? false,
+          clock: clockArray,
+          min_queue_size: minQueue,
+        }),
+      });
+      
+      if (!res.ok) throw new Error('Failed to save settings');
+      await fetchStatus(); // Refresh to see actual backend state
+    } catch (err: any) {
+      setError(err.message || 'Error saving settings');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading && !status) {
+    return (
+      <div className="flex items-center justify-center h-48">
+        <RefreshCw className="w-6 h-6 animate-spin text-studio-accent" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-full bg-studio-bg text-studio-text overflow-y-auto custom-scrollbar">
+      <div className="p-4 space-y-6">
+        
+        {/* Main Toggle Banner */}
+        <div className={`p-5 rounded-lg border flex items-center justify-between transition-colors ${
+          status?.enabled 
+            ? 'bg-green-900/20 border-green-500/50' 
+            : 'bg-studio-surface-2 border-studio-border'
+        }`}>
+          <div>
+            <h3 className={`text-lg font-bold flex items-center gap-2 ${status?.enabled ? 'text-green-400' : 'text-white'}`}>
+              <Power className={`w-5 h-5 ${status?.enabled ? 'animate-pulse' : ''}`} />
+              Intelligent Auto-DJ
+            </h3>
+            <p className="text-sm text-studio-text-dim mt-1">
+              {status?.enabled 
+                ? 'Playlist generator is actively injecting tracks.'
+                : 'Generator is paused. Manual insertion required.'}
+            </p>
+          </div>
+          <button
+            onClick={handleToggle}
+            disabled={loading}
+            className={`relative inline-flex h-7 w-14 items-center rounded-full transition-colors ${
+              status?.enabled ? 'bg-green-500' : 'bg-gray-600'
+            } ${loading ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:ring-2 hover:ring-offset-2 hover:ring-offset-studio-bg hover:ring-green-400'}`}
+          >
+            <span
+              className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${
+                status?.enabled ? 'translate-x-8' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
+        {error && (
+          <div className="p-3 bg-red-900/30 border border-red-500/50 rounded text-red-400 text-sm">
+            {error}
+          </div>
+        )}
+
+        {/* Real-time Status */}
+        <div className="grid grid-cols-2 gap-3">
+          <div className="bg-studio-surface p-3 rounded border border-studio-border/50">
+            <div className="text-[10px] text-studio-text-dim uppercase tracking-wider mb-1 flex items-center gap-1">
+              <Layers className="w-3 h-3" /> Active Category
+            </div>
+            <div className="text-xl font-mono text-studio-accent font-bold">
+              {status?.current_category || '-'}
+            </div>
+          </div>
+          <div className="bg-studio-surface p-3 rounded border border-studio-border/50">
+            <div className="text-[10px] text-studio-text-dim uppercase tracking-wider mb-1 flex items-center gap-1">
+              <ListOrdered className="w-3 h-3" /> Tracks in Queue
+            </div>
+            <div className="text-xl font-mono text-white font-bold">
+              {status?.current_queue_len ?? 0}
+              <span className="text-xs text-studio-text-dim font-sans font-normal ml-2">
+                (Minimum: {status?.min_queue_size})
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Configuration Section */}
+        <div className="bg-studio-surface p-5 rounded-lg border border-studio-border">
+          <h4 className="text-sm font-semibold text-white mb-4 flex items-center gap-2 border-b border-studio-border/50 pb-2">
+            <Settings2 className="w-4 h-4 text-studio-text-dim" />
+            Generator Parameters
+          </h4>
+
+          <div className="space-y-4">
+            {/* Format Clock Input */}
+            <div>
+              <label className="block text-xs text-studio-text-dim mb-1 flex items-center justify-between">
+                <span>Format Clock (Comma-separated categories)</span>
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none">
+                  <Clock className="w-4 h-4 text-studio-text-dim/50" />
+                </div>
+                <input
+                  type="text"
+                  value={clockStr}
+                  onChange={(e) => setClockStr(e.target.value)}
+                  placeholder="A, B, A, C"
+                  className="w-full bg-studio-surface-2 border border-studio-border rounded py-2 pl-9 pr-3 text-sm text-white focus:outline-none focus:border-studio-accent transition-colors uppercase font-mono"
+                />
+              </div>
+              <p className="text-[10px] text-studio-text-dim mt-1.5">
+                Example: <code className="bg-black/50 px-1 py-0.5 rounded">A, B, C</code> will rotate iteratively across categories.
+              </p>
+            </div>
+
+            {/* Min Queue Size Input */}
+            <div>
+              <label className="block text-xs text-studio-text-dim mb-1">
+                Queue Threshold (Minimum tracks to maintain)
+              </label>
+              <input
+                type="number"
+                min="1"
+                max="20"
+                value={minQueue}
+                onChange={(e) => setMinQueue(parseInt(e.target.value) || 1)}
+                className="w-full bg-studio-surface-2 border border-studio-border rounded py-2 px-3 text-sm text-white focus:outline-none focus:border-studio-accent transition-colors"
+              />
+            </div>
+            
+            {/* Save Button */}
+            <div className="pt-2">
+              <button
+                onClick={handleSaveSettings}
+                disabled={saving || loading}
+                className="w-full flex items-center justify-center gap-2 bg-studio-surface-2 hover:bg-studio-accent/20 text-white hover:text-studio-accent border border-studio-border hover:border-studio-accent/50 py-2.5 rounded transition-all font-medium text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {saving ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Save className="w-4 h-4" />
+                )}
+                {saving ? 'Saving...' : 'Save Parameters'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

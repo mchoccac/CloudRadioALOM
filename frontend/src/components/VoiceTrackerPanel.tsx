@@ -1,0 +1,197 @@
+import React, { useState, useRef } from 'react';
+import { Mic, Square, Play, Save, Trash2, X } from 'lucide-react';
+
+interface VoiceTrackerPanelProps {
+  onClose?: () => void;
+  onVoiceTrackSaved?: (vtId: string) => void;
+}
+
+export function VoiceTrackerPanel({ onClose, onVoiceTrackSaved }: VoiceTrackerPanelProps) {
+  const [isRecording, setIsRecording] = useState(false);
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
+  const [introOverlap, setIntroOverlap] = useState(2.0);
+  const [outroOverlap, setOutroOverlap] = useState(1.0);
+  const [isSaving, setIsSaving] = useState(false);
+  
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<BlobPart[]>([]);
+
+  const startRecording = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mediaRecorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = mediaRecorder;
+      chunksRef.current = [];
+
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data.size > 0) {
+          chunksRef.current.push(e.data);
+        }
+      };
+
+      mediaRecorder.onstop = () => {
+        const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
+        setAudioBlob(blob);
+        const url = URL.createObjectURL(blob);
+        setAudioUrl(url);
+      };
+
+      mediaRecorder.start();
+      setIsRecording(true);
+    } catch (err) {
+      console.error("Error accessing microphone:", err);
+      alert("No se pudo acceder al micrófono.");
+    }
+  };
+
+  const stopRecording = () => {
+    if (mediaRecorderRef.current && isRecording) {
+      mediaRecorderRef.current.stop();
+      setIsRecording(false);
+      // Stop all tracks to release mic
+      mediaRecorderRef.current.stream.getTracks().forEach(t => t.stop());
+    }
+  };
+
+  const saveVoiceTrack = async () => {
+    if (!audioBlob) return;
+    setIsSaving(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', audioBlob, 'voice_track.webm');
+      formData.append('intro_overlap', introOverlap.toString());
+      formData.append('outro_overlap', outroOverlap.toString());
+
+      const res = await fetch('http://localhost:8000/api/voicetrack/upload', {
+        method: 'POST',
+        body: formData,
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('alom_access_token')}`
+        }
+      });
+      if (!res.ok) throw new Error('Failed to upload');
+      
+      const vt = await res.json();
+      if (onVoiceTrackSaved) {
+        onVoiceTrackSaved(vt.id);
+      }
+      
+      // Notify VoiceTrackManager to refresh
+      window.dispatchEvent(new CustomEvent('voice-track-saved'));
+      
+      // Cleanup
+      discardRecording();
+      if (onClose) onClose();
+      
+    } catch (error) {
+      console.error("Failed to save voice track:", error);
+      alert("Error al guardar el Voice Track");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const discardRecording = () => {
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+    setAudioUrl(null);
+    setAudioBlob(null);
+    chunksRef.current = [];
+  };
+
+  return (
+    <div className="w-full bg-slate-900 border border-slate-700 text-white rounded-xl overflow-hidden shadow-2xl">
+      <div className="flex flex-row items-center justify-between p-4 border-b border-slate-800">
+        <h3 className="text-lg font-bold flex items-center gap-2">
+          <Mic className="w-5 h-5 text-indigo-400" />
+          Voice Tracker
+        </h3>
+        {onClose && (
+          <button onClick={onClose} className="text-slate-400 hover:text-white">
+            <X className="w-5 h-5" />
+          </button>
+        )}
+      </div>
+      <div className="p-6 space-y-6">
+        
+        {/* Controls */}
+        <div className="flex justify-center gap-4">
+          {!isRecording && !audioBlob && (
+            <button
+              onClick={startRecording}
+              className="flex items-center gap-2 px-6 py-3 bg-red-600 hover:bg-red-700 rounded-full font-bold transition-all"
+            >
+              <Mic className="w-5 h-5" />
+              Record Voice Track
+            </button>
+          )}
+
+          {isRecording && (
+            <button
+              onClick={stopRecording}
+              className="flex items-center gap-2 px-6 py-3 bg-slate-700 hover:bg-slate-600 rounded-full font-bold animate-pulse"
+            >
+              <Square className="w-5 h-5 text-red-500" />
+              Stop Recording
+            </button>
+          )}
+
+          {audioBlob && !isRecording && (
+            <div className="flex gap-2">
+              <button
+                onClick={discardRecording}
+                className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-slate-300"
+              >
+                <Trash2 className="w-4 h-4" /> Discard
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Audio Preview */}
+        {audioUrl && (
+          <div className="bg-slate-950 p-4 rounded-xl border border-slate-800">
+            <audio src={audioUrl} controls className="w-full" />
+            
+            <div className="mt-4 grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <label className="text-sm text-slate-400">Intro Overlap (segundos)</label>
+                <input 
+                  type="number" 
+                  step="0.1" 
+                  min="0"
+                  value={introOverlap}
+                  onChange={(e) => setIntroOverlap(parseFloat(e.target.value))}
+                  className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white"
+                />
+                <p className="text-xs text-slate-500">Fades the current song X seconds before it ends.</p>
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm text-slate-400">Outro Overlap (segundos)</label>
+                <input 
+                  type="number" 
+                  step="0.1" 
+                  min="0"
+                  value={outroOverlap}
+                  onChange={(e) => setOutroOverlap(parseFloat(e.target.value))}
+                  className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white"
+                />
+                <p className="text-xs text-slate-500">Starts the next song X seconds before the voice track ends.</p>
+              </div>
+            </div>
+
+            <button
+              onClick={saveVoiceTrack}
+              disabled={isSaving}
+              className="mt-6 w-full flex justify-center items-center gap-2 px-4 py-3 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg font-bold"
+            >
+              <Save className="w-5 h-5" />
+              {isSaving ? "Saving and Processing..." : "Save Voice Track"}
+            </button>
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}

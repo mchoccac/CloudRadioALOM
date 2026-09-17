@@ -1,0 +1,148 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    @apply bg-studio-bg text-studio-text font-sans;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    height: 100vh;
+    width: 100vw;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    @apply bg-studio-surface;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    @apply bg-studio-border rounded-full;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    @apply bg-studio-text-dim;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply bg-studio-surface border border-studio-border rounded-lg overflow-hidden;
+  }
+
+  .panel-header {
+    @apply px-4 py-2 bg-studio-surface-2 border-b border-studio-border text-sm font-semibold text-studio-text-dim uppercase tracking-wider;
+  }
+
+  .btn {
+    @apply px-4 py-2 rounded-lg font-medium transition-all duration-150 
+           disabled:opacity-40 disabled:cursor-not-allowed
+           focus:outline-none focus:ring-2 focus:ring-studio-accent/50;
+  }
+
+  .btn-primary {
+    @apply btn bg-studio-accent text-studio-bg hover:bg-studio-accent-hover active:scale-95;
+  }
+
+  .btn-danger {
+    @apply btn bg-studio-danger/20 text-studio-danger border border-studio-danger/30 hover:bg-studio-danger/30;
+  }
+
+  .btn-ghost {
+    @apply btn bg-transparent text-studio-text-dim hover:text-studio-text hover:bg-studio-surface-2;
+  }
+
+  .btn-icon {
+    @apply btn p-2 flex items-center justify-center;
+  }
+
+  .transport-btn {
+    @apply btn-icon rounded-full w-12 h-12 text-xl;
+  }
+
+  .cart-cell {
+    @apply flex items-center justify-center rounded-lg cursor-pointer
+           transition-all duration-150 select-none
+           active:scale-95;
+  }
+
+  .progress-bar {
+    @apply h-2 bg-studio-surface-2 rounded-full;
+  }
+
+  .progress-bar.dragging {
+    @apply h-3;
+  }
+
+  .progress-fill {
+    @apply h-full rounded-full;
+  }
+
+  .vu-meter {
+    @apply flex items-end gap-[2px] h-16;
+  }
+
+  .vu-bar {
+    @apply w-2 rounded-t-sm transition-all duration-75;
+  }
+}
+
+@layer utilities {
+  .text-glow {
+    text-shadow: 0 0 10px rgba(0, 212, 170, 0.5);
+  }
+
+  .glow-accent {
+    box-shadow: 0 0 15px rgba(0, 212, 170, 0.3);
+  }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slide-up {
+  from { opacity: 0; transform: translateX(20px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+
+@keyframes ripple {
+  0% { transform: translate(-50%, -50%) scale(0); opacity: 0.5; }
+  100% { transform: translate(-50%, -50%) scale(2); opacity: 0; }
+}
+
+.animate-fade-in {
+  animation: fade-in 0.15s ease-out;
+}
+
+.animate-slide-up {
+  animation: slide-up 0.2s ease-out;
+}
+
+.animate-shimmer {
+  animation: shimmer 2s infinite;
+}
+
+.animate-ripple {
+  animation: ripple 0.6s ease-out forwards;
+}

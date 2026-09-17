@@ -1,0 +1,46 @@
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# Database & Data Directories
+pgdata/
+redis_data/
+tts_models/
+audio/
+archive/
+
+# Logs
+logs/
+*.log
+todos_los_logs.txt
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+.next/
+frontend/.next/
+*.tsbuildinfo
+frontend/*.tsbuildinfo
+
+# Python / Backend
+__pycache__/
+*/__pycache__/
+*/*/__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
+venv/
+.venv/
+env/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+revisar.md
+task_progress.md

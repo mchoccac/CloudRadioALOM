@@ -1,0 +1,344 @@
+"""
+REST API endpoints for the Music Library.
+
+Provides CRUD operations for music tracks, search, scanning,
+and library statistics - inspired by ALOM Music Library.
+"""
+
+import logging
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_session
+from app.models.schemas import (
+    FileTypeCreate,
+    FileTypeResponse,
+    LibraryScanRequest,
+    LibraryScanResponse,
+    MusicTrackCreate,
+    MusicTrackListResponse,
+    MusicTrackResponse,
+    MusicTrackUpdate,
+)
+from app.models.models import FileType, MusicTrack, TrackTag, AppSetting
+from app.services.library_scanner import LibraryScanner
+from app.utils.waveform import generate_waveform_peaks
+from app.api.settings import _set_setting
+
+_scan_in_progress = False
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/library", tags=["Music Library"])
+
+
+# ─── Track CRUD ────────────────────────────────────────────────────────
+
+@router.get("/tracks", response_model=MusicTrackListResponse)
+async def list_tracks(
+    page: int = Query(1, ge=1, description="Page number"),
+    page_size: int = Query(50, ge=1, le=200, description="Items per page"),
+    query: Optional[str] = Query(None, description="Search query"),
+    artist: Optional[str] = Query(None, description="Filter by artist"),
+    genre: Optional[str] = Query(None, description="Filter by genre"),
+    tags: Optional[str] = Query(None, description="Comma-separated tag names"),
+    db: AsyncSession = Depends(get_session),
+):
+    """List/search tracks in the music library with pagination."""
+    scanner = LibraryScanner(db)
+    tag_list = tags.split(",") if tags else None
+
+    tracks, total = await scanner.search_tracks(
+        query=query or "",
+        artist=artist,
+        genre=genre,
+        tags=tag_list,
+        page=page,
+        page_size=page_size,
+    )
+
+    return MusicTrackListResponse(
+        tracks=[MusicTrackResponse.model_validate(t) for t in tracks],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/tracks/{track_id}", response_model=MusicTrackResponse)
+async def get_track(track_id: str, db: AsyncSession = Depends(get_session)):
+    """Get a single track by its ID."""
+    scanner = LibraryScanner(db)
+    track = await scanner.get_track_by_id(track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Track not found")
+    return MusicTrackResponse.model_validate(track)
+
+
+@router.put("/tracks/{track_id}", response_model=MusicTrackResponse)
+async def update_track(
+    track_id: str,
+    update: MusicTrackUpdate,
+    db: AsyncSession = Depends(get_session),
+):
+    """Update track metadata."""
+    scanner = LibraryScanner(db)
+    track = await scanner.get_track_by_id(track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Track not found")
+
+    update_data = update.model_dump(exclude_unset=True)
+
+    # Handle tags separately
+    tags_to_set = update_data.pop("tags", None)
+
+    for key, value in update_data.items():
+        setattr(track, key, value)
+
+    # Update tags if provided
+    if tags_to_set is not None:
+        # Remove existing tags
+        for tag in track.tags[:]:
+            await db.delete(tag)
+        # Add new tags
+        for tag_name in tags_to_set:
+            if tag_name.strip():
+                new_tag = TrackTag(track_id=track.id, name=tag_name.strip())
+                db.add(new_tag)
+
+    await db.commit()
+    await db.refresh(track)
+    return MusicTrackResponse.model_validate(track)
+
+
+@router.delete("/tracks/{track_id}", status_code=204)
+async def delete_track(track_id: str, db: AsyncSession = Depends(get_session)):
+    """Delete a track from the library."""
+    scanner = LibraryScanner(db)
+    track = await scanner.get_track_by_id(track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Track not found")
+    await db.delete(track)
+    await db.commit()
+
+
+# ─── Library Scanning ──────────────────────────────────────────────────
+
+@router.get("/scan/status")
+async def get_scan_status(db: AsyncSession = Depends(get_session)):
+    """Get the current scan status and configured paths."""
+    from sqlalchemy import select
+    result = await db.execute(select(AppSetting).where(AppSetting.key == "library_scan_paths"))
+    setting = result.scalar_one_or_none()
+    scan_paths = setting.value if setting else "/audio, /musica"
+    return {"is_scanning": _scan_in_progress, "scan_paths": scan_paths}
+
+
+class ScanPathsRequest(BaseModel):
+    paths: str
+
+@router.post("/scan/paths")
+async def save_scan_paths(
+    request: ScanPathsRequest,
+    db: AsyncSession = Depends(get_session)
+):
+    """Save the comma separated list of scan paths."""
+    from sqlalchemy import select
+    result = await db.execute(select(AppSetting).where(AppSetting.key == "library_scan_paths"))
+    setting = result.scalar_one_or_none()
+    if setting:
+        setting.value = request.paths
+    else:
+        setting = AppSetting(key="library_scan_paths", value=request.paths, description="Comma separated library scan paths")
+        db.add(setting)
+    await db.commit()
+    return {"status": "ok"}
+
+@router.post("/scan", response_model=LibraryScanResponse)
+async def scan_library(
+    request: LibraryScanRequest,
+    db: AsyncSession = Depends(get_session),
+):
+    """Scan a directory and add/update tracks in the library."""
+    global _scan_in_progress
+    if _scan_in_progress:
+        raise HTTPException(status_code=400, detail="A scan is already in progress.")
+    
+    _scan_in_progress = True
+    try:
+        logger.info(f"=== FULL LIBRARY SCAN STARTED === Path: {request.path}")
+        scanner = LibraryScanner(db)
+        result = await scanner.scan_directory(
+            path=request.path,
+            recursive=request.recursive,
+            file_types=request.file_types,
+        )
+        logger.info(f"=== FULL LIBRARY SCAN FINISHED === Scanned: {result.get('scanned')}, Added: {result.get('added')}, Updated: {result.get('updated')}, Errors: {result.get('errors')}")
+        return LibraryScanResponse(**result)
+    finally:
+        _scan_in_progress = False
+
+
+@router.get("/statistics")
+async def get_library_statistics(db: AsyncSession = Depends(get_session)):
+    """Get library statistics (total tracks, duration, genre distribution)."""
+    scanner = LibraryScanner(db)
+    return await scanner.get_statistics()
+
+
+# ─── File Types ────────────────────────────────────────────────────────
+
+@router.get("/file-types", response_model=List[FileTypeResponse])
+async def list_file_types(db: AsyncSession = Depends(get_session)):
+    """List all file types."""
+    from sqlalchemy import select
+    result = await db.execute(select(FileType))
+    file_types = result.scalars().all()
+    return [FileTypeResponse.model_validate(ft) for ft in file_types]
+
+
+@router.post("/file-types", response_model=FileTypeResponse, status_code=201)
+async def create_file_type(
+    ft: FileTypeCreate,
+    db: AsyncSession = Depends(get_session),
+):
+    """Create a new file type."""
+    new_ft = FileType(**ft.model_dump())
+    db.add(new_ft)
+    await db.commit()
+    await db.refresh(new_ft)
+    return FileTypeResponse.model_validate(new_ft)
+
+
+@router.delete("/file-types/{file_type_id}", status_code=204)
+async def delete_file_type(file_type_id: str, db: AsyncSession = Depends(get_session)):
+    """Delete a file type."""
+    from sqlalchemy import select
+    result = await db.execute(select(FileType).where(FileType.id == file_type_id))
+    ft = result.scalar_one_or_none()
+    if not ft:
+        raise HTTPException(status_code=404, detail="File type not found")
+    await db.delete(ft)
+    await db.commit()
+
+
+# ─── Waveform Generation ──────────────────────────────────────────────
+
+@router.post("/tracks/{track_id}/waveform")
+async def generate_track_waveform(
+    track_id: str,
+    db: AsyncSession = Depends(get_session),
+):
+    """
+    Generate and store waveform peaks for a specific track.
+    
+    Waveform generation decodes the audio file to produce a visual
+    envelope. This is done on-demand (not during mass scan) to avoid
+    slowdowns when scanning large libraries.
+    
+    Once generated, the waveform is stored in the database permanently.
+    """
+    from sqlalchemy import select
+    result = await db.execute(
+        select(MusicTrack).where(MusicTrack.id == track_id)
+    )
+    track = result.scalar_one_or_none()
+    if not track:
+        raise HTTPException(status_code=404, detail="Track not found")
+
+    # Generate waveform peaks
+    import asyncio
+    logger.info(f"Generating waveform for track: {track.filepath}")
+    peaks = await asyncio.to_thread(generate_waveform_peaks, track.filepath)
+    
+    if not peaks or len(peaks) == 0:
+        peaks = [0.0] * 100
+
+    # Store in database
+    track.waveform_peaks = peaks
+    await db.commit()
+    await db.refresh(track)
+
+    return {
+        "track_id": track.id,
+        "waveform_peaks": peaks,
+        "num_peaks": len(peaks),
+    }
+
+
+# ─── LUFS Normalization Scanner ────────────────────────────────────────
+
+_lufs_scan_in_progress = False
+_lufs_scanner_instance = None
+
+
+class LufsScanRequest(BaseModel):
+    max_workers: int = 4
+
+
+def _get_lufs_scanner():
+    """Lazy singleton for LUFSScanner."""
+    global _lufs_scanner_instance
+    if _lufs_scanner_instance is None:
+        from app.services.lufs_scanner import LUFSScanner
+        from app.database import get_session_sync
+        _lufs_scanner_instance = LUFSScanner(get_session_sync())
+    return _lufs_scanner_instance
+
+
+@router.post("/scan-lufs")
+async def scan_lufs(request: LufsScanRequest, background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_session)):
+    """
+    Disparar escaneo LUFS en segundo plano.
+    Retorna 202 Accepted inmediatamente.
+    Persiste max_workers en la base de datos.
+    """
+    global _lufs_scan_in_progress
+    if _lufs_scan_in_progress:
+        raise HTTPException(status_code=400, detail="LUFS scan already in progress")
+
+    # Persistir max_workers en PostgreSQL
+    await _set_setting(db, "lufs_max_workers", str(request.max_workers), "Number of parallel workers for LUFS scan")
+    await db.commit()
+
+    _lufs_scan_in_progress = True
+    scanner = _get_lufs_scanner()
+    scanner._max_workers = request.max_workers
+
+    async def _run_scan():
+        try:
+            await scanner.scan_all(max_workers=request.max_workers)
+        finally:
+            global _lufs_scan_in_progress
+            _lufs_scan_in_progress = False
+
+    background_tasks.add_task(_run_scan)
+    return {
+        "status": "accepted",
+        "message": f"LUFS scan started with {request.max_workers} workers. Use GET /api/library/scan-lufs/status to check progress."
+    }
+
+
+@router.get("/scan-lufs/status")
+async def get_lufs_scan_status(db: AsyncSession = Depends(get_session)):
+    """Get the current LUFS scan status with progress."""
+    scanner = _get_lufs_scanner()
+    
+    max_workers = scanner._max_workers
+    if not _lufs_scan_in_progress:
+        from sqlalchemy import select
+        result = await db.execute(select(AppSetting).where(AppSetting.key == "lufs_max_workers"))
+        setting = result.scalar_one_or_none()
+        if setting and setting.value.isdigit():
+            max_workers = int(setting.value)
+            scanner._max_workers = max_workers
+
+    return {
+        "is_scanning": _lufs_scan_in_progress,
+        "total": scanner._total,
+        "analyzed": scanner._analyzed,
+        "max_workers": max_workers,
+    }

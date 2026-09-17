@@ -1,0 +1,459 @@
+"""WebSocket handler for real-time status broadcasting at 10Hz."""
+
+import asyncio
+import json
+import logging
+import time
+from typing import Optional, Set
+from fastapi import WebSocket, WebSocketDisconnect
+
+from app.engine.radio_engine import get_engine, RadioEngine
+from app.models.schemas import TrackStatus
+from app.config import settings
+from app.database import get_session
+from app.services.queue_persistence import save_queue_to_db
+from app.services.redis_queue import add_to_queue, remove_from_queue, reorder_queue
+
+logger = logging.getLogger(__name__)
+
+
+class ConnectionManager:
+    """Manages WebSocket connections and broadcasts status."""
+
+    def __init__(self):
+        self._connections: Set[WebSocket] = set()
+        self._broadcast_task = None
+        self._running = False
+
+    async def connect(self, websocket: WebSocket):
+        """Accept a new WebSocket connection."""
+        await websocket.accept()
+        self._connections.add(websocket)
+        logger.info(f"WebSocket connected. Total: {len(self._connections)}")
+
+        # Start broadcast loop if not running
+        if not self._running:
+            self._running = True
+            self._broadcast_task = asyncio.create_task(self._broadcast_loop())
+
+    async def disconnect(self, websocket: WebSocket):
+        """Remove a WebSocket connection."""
+        self._connections.discard(websocket)
+        logger.info(f"WebSocket disconnected. Total: {len(self._connections)}")
+
+        if len(self._connections) == 0 and self._running:
+            self._running = False
+            if self._broadcast_task:
+                self._broadcast_task.cancel()
+                self._broadcast_task = None
+
+    async def broadcast(self, status: TrackStatus):
+        """Send status to all connected clients."""
+        if not self._connections:
+            return
+
+        message = status.model_dump_json()
+        dead_connections = set()
+
+        for ws in self._connections:
+            try:
+                await ws.send_text(message)
+            except Exception:
+                dead_connections.add(ws)
+
+        # Clean up dead connections
+        for ws in dead_connections:
+            self._connections.discard(ws)
+
+    async def _broadcast_loop(self):
+        """Listen to Redis Pub/Sub and broadcast engine status at 10Hz."""
+        from app.redis_client import get_redis
+        
+        redis_client = get_redis()
+        if not redis_client:
+            logger.error("Redis client not initialized for broadcast loop")
+            return
+
+        pubsub = redis_client.pubsub()
+        await pubsub.subscribe("radio_status")
+        logger.info("Subscribed to radio_status channel in Redis")
+
+        try:
+            async for message in pubsub.listen():
+                if not self._running:
+                    break
+                if message["type"] == "message":
+                    payload = message["data"]
+                    if not self._connections:
+                        continue
+                        
+                    dead_connections = set()
+                    for ws in self._connections:
+                        try:
+                            await ws.send_text(payload)
+                        except Exception:
+                            dead_connections.add(ws)
+
+                    for ws in dead_connections:
+                        self._connections.discard(ws)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Redis Pub/Sub broadcast error: {e}")
+        finally:
+            await pubsub.unsubscribe("radio_status")
+            logger.info("Unsubscribed from radio_status channel")
+
+
+# Singleton connection manager
+manager = ConnectionManager()
+
+
+async def websocket_endpoint(websocket: WebSocket, token: str | None = None):
+    """
+    WebSocket endpoint at /ws/status.
+    Sends TrackStatus JSON at 10Hz.
+    Also accepts incoming messages for control commands.
+    
+    Optional JWT token can be passed as a query parameter for authentication.
+    If auth is required and no valid token is provided, the connection is rejected.
+    """
+    # Optional JWT validation
+    token = token or websocket.query_params.get("token")
+    current_user = None
+    if token:
+        from app.auth.jwt import decode_token
+        payload = decode_token(token)
+        if payload is None:
+            await websocket.close(code=4001, reason="Invalid or expired token")
+            return
+        # Try to get the user from the database
+        try:
+            from app.auth.deps import validate_ws_token
+            async for session in get_session():
+                current_user = await validate_ws_token(token, session)
+                break
+        except Exception:
+            pass
+    
+    await manager.connect(websocket)
+    try:
+        while True:
+            # Wait for incoming messages (control commands from client)
+            data = await websocket.receive_text()
+            try:
+                msg = json.loads(data)
+                await _handle_ws_message(websocket, msg, current_user)
+            except json.JSONDecodeError:
+                await websocket.send_json({"error": "Invalid JSON"})
+    except WebSocketDisconnect:
+        pass
+    except Exception as e:
+        logger.error(f"WebSocket error: {e}")
+    finally:
+        await manager.disconnect(websocket)
+
+
+async def _persist_queue(engine):
+    """Save queue to database (async helper)."""
+    try:
+        async for session in get_session():
+            await save_queue_to_db(session, engine)
+            break
+    except Exception as e:
+        logger.warning(f"Could not persist queue: {e}")
+
+
+async def _handle_ws_message(websocket: WebSocket, msg: dict, current_user=None):
+    """Handle incoming WebSocket control messages."""
+    action = msg.get("action")
+    engine = get_engine()
+
+    if action == "play":
+        engine.play()
+        await websocket.send_json({"status": "ok", "action": "play"})
+    elif action == "pause":
+        engine.pause()
+        await websocket.send_json({"status": "ok", "action": "pause"})
+    elif action == "stop":
+        fade = msg.get("fade_out_ms", 0)
+        engine.stop(fade_out_ms=fade)
+        await websocket.send_json({"status": "ok", "action": "stop"})
+    elif action == "next":
+        fade = msg.get("fade_out_ms", 0)
+        engine.next(fade_out_ms=fade)
+        await websocket.send_json({"status": "ok", "action": "next"})
+    elif action == "prev":
+        engine.prev()
+        await websocket.send_json({"status": "ok", "action": "prev"})
+    elif action == "jump_to_queue":
+        index = msg.get("index", -1)
+        if index < 0:
+            await websocket.send_json({"error": "Invalid index"})
+            return
+        success = engine.play_index(index)
+        await websocket.send_json({"status": "ok" if success else "failed", "action": "jump_to_queue"})
+    elif action == "seek":
+        position = msg.get("position", -1)
+        if position < 0:
+            await websocket.send_json({"error": "Invalid position"})
+            return
+        success = engine.seek(position)
+        await websocket.send_json({"status": "ok" if success else "failed", "action": "seek", "position": position})
+    elif action == "set_volume":
+        volume = msg.get("volume", 0.8)
+        engine.set_volume(volume)
+        # Persist to database
+        try:
+            from app.api.settings import _set_setting
+            async for session in get_session():
+                await _set_setting(session, "volume", str(volume), "Playback volume level (0.0 to 1.0)")
+                await session.commit()
+                break
+        except Exception as e:
+            logger.warning(f"Could not persist volume to database: {e}")
+        await websocket.send_json({"status": "ok", "action": "set_volume", "volume": volume})
+    elif action == "add_to_queue":
+        filename = msg.get("filename", "")
+        if not filename:
+            await websocket.send_json({"error": "Missing filename"})
+            return
+        try:
+            await add_to_queue(filename)
+            await websocket.send_json({"status": "ok", "action": "add_to_queue", "filename": filename})
+        except FileNotFoundError as e:
+            await websocket.send_json({"error": str(e)})
+        except Exception as e:
+            logger.error(f"add_to_queue error: {e}")
+            await websocket.send_json({"error": str(e)})
+    elif action == "remove_from_queue":
+        index = msg.get("index", -1)
+        if index < 0:
+            await websocket.send_json({"error": "Invalid index"})
+            return
+        local_len = len(engine._queue)
+        if index < local_len:
+            success = engine.remove_from_queue(index)
+        else:
+            success = await remove_from_queue(index - local_len)
+        await websocket.send_json({"status": "ok" if success else "failed", "action": "remove_from_queue"})
+    elif action == "reorder_queue":
+        from_index = msg.get("from_index", -1)
+        to_index = msg.get("to_index", -1)
+        if from_index < 0 or to_index < 0:
+            await websocket.send_json({"error": "Invalid indices"})
+            return
+            
+        local_len = len(engine._queue)
+        if from_index >= local_len and to_index >= local_len:
+            success = await reorder_queue(from_index - local_len, to_index - local_len)
+        elif from_index < local_len and to_index < local_len:
+            success = engine.reorder_queue(from_index, to_index)
+        else:
+            from app.services.redis_queue import cross_boundary_reorder
+            success = await cross_boundary_reorder(engine, from_index, to_index)
+            
+        await websocket.send_json({"status": "ok" if success else "failed", "action": "reorder_queue"})
+    elif action == "cart_play":
+        filename = msg.get("filename", "")
+        if not filename:
+            await websocket.send_json({"error": "Missing filename"})
+            return
+        # Handle "stopall" special command
+        if filename == "stopall":
+            engine.stop_all_carts()
+            await websocket.send_json({"status": "ok", "action": "cart_stop_all"})
+            return
+        success = engine.play_cart(filename)
+        await websocket.send_json({"status": "ok" if success else "failed", "action": "cart_play"})
+    elif action == "cart_stop":
+        engine.stop_all_carts()
+        await websocket.send_json({"status": "ok", "action": "cart_stop"})
+    elif action == "set_relay":
+        # New endpoint for configuring Relay mode and URL
+        url = msg.get("url", "")
+        mode = msg.get("mode", "NONE")
+        if mode != "NONE" and not url:
+            await websocket.send_json({"error": "Missing url for relay"})
+            return
+        if mode != "NONE":
+            engine.set_relay_url(url)
+        engine.set_relay_mode(mode)
+        await websocket.send_json({"status": "ok", "action": "set_relay", "mode": mode})
+    elif action == "simulate_relay_drop":
+        # Chaos engineering endpoint
+        drop = msg.get("drop", True)
+        if engine._relay_line_input:
+            engine._relay_line_input.simulate_drop = drop
+            if drop:
+                engine._relay_line_input.reset_relay_buffer()
+            await websocket.send_json({"status": "ok", "action": "simulate_relay_drop", "drop": drop})
+        else:
+            await websocket.send_json({"error": "Relay not active"})
+    elif action == "mic_on":
+        # Check permission: user must have use_mic or full_access
+        if current_user is not None:
+            from app.auth.deps import user_has_permission
+            if not user_has_permission(current_user, "use_mic"):
+                logger.warning(
+                    f"User {current_user.username} (ID={current_user.id}) denied mic_on: missing use_mic"
+                )
+                await websocket.send_json({"error": "Missing required permission: use_mic"})
+                return
+        engine.mic_on()
+        await websocket.send_json({"status": "ok", "action": "mic_on", "mic_active": True})
+    elif action == "mic_off":
+        # Check permission: user must have use_mic or full_access
+        if current_user is not None:
+            from app.auth.deps import user_has_permission
+            if not user_has_permission(current_user, "use_mic"):
+                logger.warning(
+                    f"User {current_user.username} (ID={current_user.id}) denied mic_off: missing use_mic"
+                )
+                await websocket.send_json({"error": "Missing required permission: use_mic"})
+                return
+        engine.mic_off()
+        await websocket.send_json({"status": "ok", "action": "mic_off", "mic_active": False})
+    elif action == "ping":
+        await websocket.send_json({"status": "pong", "timestamp": time.time()})
+    else:
+        await websocket.send_json({"error": f"Unknown action: {action}"})
+
+
+async def mic_websocket_endpoint(websocket: WebSocket, token: str | None = None):
+    """
+    WebSocket endpoint at /ws/mic for receiving browser microphone audio.
+
+    The browser sends raw PCM 16-bit mono 44100Hz audio chunks as binary messages.
+    The server buffers these chunks and mixes them into the main audio output.
+
+    Requires a valid JWT token with 'use_mic' permission.
+    """
+    token = token or websocket.query_params.get("token")
+    # MIC is a sensitive function - always require authentication
+    logger.info(f"MIC endpoint hit! Token presence: {bool(token)}")
+    if not token:
+        await websocket.close(code=4001, reason="Authentication required for mic access")
+        return
+    
+    # Validate JWT token and check use_mic permission
+    from app.auth.jwt import decode_token
+    from app.auth.deps import validate_ws_token, user_has_permission
+    
+    payload = decode_token(token)
+    logger.info(f"MIC endpoint token decoded: {payload is not None}")
+    if payload is None:
+        await websocket.close(code=4001, reason="Invalid or expired token")
+        return
+    
+    # Get user from DB
+    current_user = None
+    try:
+        async for session in get_session():
+            current_user = await validate_ws_token(token, session)
+            break
+    except Exception as e:
+        logger.error(f"MIC endpoint error getting user: {e}")
+        pass
+    
+    logger.info(f"MIC endpoint user found: {current_user is not None}")
+    if current_user is None:
+        await websocket.close(code=4001, reason="User not found")
+        return
+    
+    # Check use_mic permission
+    if not user_has_permission(current_user, "use_mic"):
+        logger.warning(
+            f"User {current_user.username} (ID={current_user.id}) denied mic WebSocket: missing use_mic"
+        )
+        await websocket.close(code=4003, reason="Missing required permission: use_mic")
+        return
+
+    await websocket.accept()
+    engine = get_engine()
+    logger.info("MIC WebSocket connected")
+
+    try:
+        while True:
+            # Receive binary PCM audio data from browser
+            data = await websocket.receive_bytes()
+            if engine.is_mic_active():
+                engine.push_mic_audio(data)
+    except WebSocketDisconnect:
+        logger.info("MIC WebSocket disconnected")
+    except Exception as e:
+        logger.error(f"MIC WebSocket error: {e}")
+    finally:
+        # If mic is active when websocket disconnects, turn it off
+        if engine.is_mic_active():
+            engine.mic_off()
+            logger.info("MIC turned off due to WebSocket disconnect")
+
+
+async def audio_websocket_endpoint(websocket: WebSocket):
+    """
+    WebSocket endpoint at /ws/audio for streaming PCM audio to the browser.
+
+    The server sends raw PCM 16-bit stereo 44100Hz audio chunks as binary messages.
+    The browser receives these chunks and plays them via Web Audio API.
+    """
+    await websocket.accept()
+    engine = get_engine()
+    logger.info("Audio WebSocket connected")
+
+    # Capture the asyncio event loop from this async context
+    # This is critical: send_pcm runs from a non-asyncio thread (audio streaming thread),
+    # so it needs the correct loop to schedule coroutines.
+    loop = asyncio.get_running_loop()
+
+    def send_pcm(data: bytes, is_cmd: bool = False):
+        """Callback to send PCM data or JSON commands to this specific WebSocket client."""
+        try:
+            if websocket.client_state.name == "CONNECTED":
+                # Check if this is a JSON command or binary PCM
+                if is_cmd:
+                    # JSON command - send as text
+                    asyncio.run_coroutine_threadsafe(
+                        websocket.send_text(data.decode('utf-8')), loop
+                    )
+                else:
+                    # Binary PCM data
+                    asyncio.run_coroutine_threadsafe(
+                        websocket.send_bytes(data), loop
+                    )
+        except Exception as e:
+            logger.warning(f"Audio WebSocket send error: {e}")
+            # Don't remove callback on transient errors - let the finally block handle it
+
+    # Register this client's callback
+    engine.on_audio_data(send_pcm)
+
+
+    try:
+        # Send audio format info as first message (JSON)
+        await websocket.send_json({
+            "type": "audio_format",
+            "format": "S16LE",
+            "channels": 2,
+            "sample_rate": 44100,
+            "sample_size": 16,
+        })
+
+        # Keep connection alive - listen for any incoming messages
+        # (client may send pings or disconnect)
+        while True:
+            try:
+                data = await websocket.receive_text()
+                msg = json.loads(data)
+                if msg.get("action") == "ping":
+                    await websocket.send_json({"status": "pong"})
+            except json.JSONDecodeError:
+                pass
+    except WebSocketDisconnect:
+        logger.info("Audio WebSocket disconnected")
+    except Exception as e:
+        logger.error(f"Audio WebSocket error: {e}")
+    finally:
+        # Remove this client's callback
+        engine.remove_audio_callback(send_pcm)
+        logger.info("Audio WebSocket cleaned up")

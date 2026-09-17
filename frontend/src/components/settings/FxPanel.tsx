@@ -1,0 +1,639 @@
+'use client';
+
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useAuth } from '../../lib/AuthContext';
+
+interface EffectParam {
+  name: string;
+  display_name: string;
+  enabled: boolean;
+  params: Record<string, number | string | boolean | Record<string, number>>;
+}
+
+interface FxPanelProps {
+  onClose: () => void;
+}
+
+const API_BASE = 'http://localhost:8000';
+
+const EFFECT_LABELS: Record<string, string> = {
+  gain: 'Gain',
+  graphic_eq: 'Graphic EQ',
+  compressor: 'Compressor',
+  autoamp: 'AutoAmp',
+  gap_killer: 'Gap Killer',
+};
+
+const EFFECT_ICONS: Record<string, string> = {
+  gain: '🔊',
+  graphic_eq: '📊',
+  compressor: '📉',
+  autoamp: '🔄',
+  gap_killer: '✂️',
+};
+
+export function FxPanel({ onClose }: FxPanelProps) {
+  const [effects, setEffects] = useState<EffectParam[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [liveIndicator, setLiveIndicator] = useState(false);
+  const { accessToken } = useAuth();
+
+  // Debounce timers for auto-save
+  const debounceTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  // Auto-save all effects to backend (debounced for sliders)
+  const autoSaveEffect = useCallback((index: number, payload: any, immediate = false) => {
+    const key = `effect_${index}`;
+    if (debounceTimers.current[key]) clearTimeout(debounceTimers.current[key]);
+    
+    const doSave = async () => {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+        
+        // Build full config from current effects state
+        const fullConfig = effects.map((eff, i) => {
+          if (i === index) {
+            // Merge the partial payload into this effect
+            return {
+              name: eff.name,
+              display_name: eff.display_name,
+              enabled: payload.enabled !== undefined ? payload.enabled : eff.enabled,
+              params: { ...eff.params, ...(payload.params || {}) },
+            };
+          }
+          return {
+            name: eff.name,
+            display_name: eff.display_name,
+            enabled: eff.enabled,
+            params: { ...eff.params },
+          };
+        });
+        
+        await fetch(`${API_BASE}/api/dsp`, {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify(fullConfig),
+        });
+        setLiveIndicator(true);
+        setTimeout(() => setLiveIndicator(false), 100);
+      } catch (e) {
+        // Silent fail - don't bother user with network errors during live tweaking
+      }
+    };
+
+    if (immediate) {
+      doSave();
+    } else {
+      debounceTimers.current[key] = setTimeout(doSave, 250);
+    }
+  }, [effects]);
+
+  // Load FX settings from /api/dsp
+  const loadFx = useCallback(async () => {
+    try {
+      setLoading(true);
+      const headers: Record<string, string> = {};
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+      
+      const res = await fetch(`${API_BASE}/api/dsp`, { headers });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setEffects(data || []);
+      setError(null);
+    } catch (e: any) {
+      setError(`Error loading FX: ${e.message}`);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadFx();
+  }, [loadFx]);
+
+  // Save all effects
+  const saveAll = useCallback(async () => {
+    try {
+      setSaving(true);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+
+      const res = await fetch(`${API_BASE}/api/dsp`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify(effects),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setSuccessMsg('FX settings saved!');
+      setError(null);
+      setTimeout(() => setSuccessMsg(null), 2000);
+    } catch (e: any) {
+      setError(`Error saving: ${e.message}`);
+    } finally {
+      setSaving(false);
+    }
+  }, [effects]);
+
+  // Toggle effect on/off (auto-save INMEDIATO)
+  const toggleEffect = useCallback((index: number) => {
+    setEffects(prev => {
+      const newEnabled = !prev[index].enabled;
+      // Auto-save inmediato al backend
+      autoSaveEffect(index, { enabled: newEnabled }, true);
+      const updated = [...prev];
+      updated[index] = { ...updated[index], enabled: newEnabled };
+      return updated;
+    });
+  }, [autoSaveEffect]);
+
+  // Update a parameter for an effect (auto-save con debounce 250ms)
+  const updateParam = useCallback((effectIndex: number, paramKey: string, value: number | string | boolean) => {
+    setEffects(prev => {
+      const updated = [...prev];
+      const effect = { ...updated[effectIndex] };
+      effect.params = { ...effect.params, [paramKey]: value };
+      updated[effectIndex] = effect;
+      return updated;
+    });
+    // Auto-save al backend con debounce
+    autoSaveEffect(effectIndex, { params: { [paramKey]: value } });
+  }, [autoSaveEffect]);
+
+  // Update a specific EQ band (auto-save con debounce 250ms)
+  const updateEqBand = useCallback((bandKey: string, value: number) => {
+    setEffects(prev => {
+      const updated = [...prev];
+      const eqIndex = updated.findIndex(e => e.name === 'graphic_eq');
+      if (eqIndex === -1) return prev;
+      const effect = { ...updated[eqIndex] };
+      const bands = { ...(effect.params.bands as Record<string, number>), [bandKey]: value };
+      effect.params = { ...effect.params, bands };
+      updated[eqIndex] = effect;
+      return updated;
+    });
+    // Auto-save al backend con debounce
+    const eqIndex = effects.findIndex(e => e.name === 'graphic_eq');
+    if (eqIndex !== -1) {
+      autoSaveEffect(eqIndex, { params: { bands: { ...(effects[eqIndex]?.params.bands as Record<string, number>), [bandKey]: value } } });
+    }
+  }, [autoSaveEffect, effects]);
+
+  // Reset to defaults - call the /api/settings/fx/reset endpoint
+  const resetDefaults = useCallback(async () => {
+    try {
+      setSaving(true);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+      
+      const res = await fetch(`${API_BASE}/api/settings/fx/reset`, {
+        method: 'POST',
+        headers,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      // data.effects contains the fresh defaults
+      setEffects(data.effects || []);
+      setSuccessMsg('Reset to defaults!');
+      setError(null);
+      setTimeout(() => setSuccessMsg(null), 2000);
+    } catch (e: any) {
+      setError(`Error resetting: ${e.message}`);
+    } finally {
+      setSaving(false);
+    }
+  }, []);
+
+  // Reset a single effect to defaults - call the /api/settings/fx/effect/{index}/reset endpoint
+  const resetEffect = useCallback(async (index: number) => {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+      
+      const res = await fetch(`${API_BASE}/api/settings/fx/effect/${index}/reset`, {
+        method: 'POST',
+        headers,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      // Update the single effect in state using the response
+      setEffects(prev => {
+        const updated = [...prev];
+        if (data.effect) {
+          updated[index] = data.effect;
+        }
+        return updated;
+      });
+      setSuccessMsg(`↺ ${EFFECT_LABELS[effects[index]?.name] || 'Effect'} reset!`);
+      setError(null);
+      setTimeout(() => setSuccessMsg(null), 2000);
+    } catch (e: any) {
+      setError(`Error resetting effect: ${e.message}`);
+    }
+  }, [effects]);
+
+  // Move effect up/down - reorder locally and save full config
+  const moveEffect = useCallback(async (fromIndex: number, direction: 'up' | 'down') => {
+    const toIndex = direction === 'up' ? fromIndex - 1 : fromIndex + 1;
+    if (toIndex < 0 || toIndex >= effects.length) return;
+    
+    // Reorder locally
+    const newEffects = [...effects];
+    const [moved] = newEffects.splice(fromIndex, 1);
+    newEffects.splice(toIndex, 0, moved);
+    setEffects(newEffects);
+    
+    // Save full config to backend
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+      const res = await fetch(`${API_BASE}/api/dsp`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify(newEffects),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (e: any) {
+      setError(`Error moving: ${e.message}`);
+    }
+  }, [effects]);
+
+  if (loading) {
+    return (
+      <div className="p-6 text-center text-studio-text-dim">
+        <div className="animate-spin w-6 h-6 border-2 border-studio-accent border-t-transparent rounded-full mx-auto mb-2" />
+        Loading FX settings...
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-4 space-y-4">
+      {/* Status messages */}
+      {error && (
+        <div className="bg-red-900/30 border border-red-700/50 text-red-300 text-xs px-3 py-2 rounded">
+          {error}
+        </div>
+      )}
+      {successMsg && (
+        <div className="bg-green-900/30 border border-green-700/50 text-green-300 text-xs px-3 py-2 rounded">
+          {successMsg}
+        </div>
+      )}
+
+      {/* Action buttons */}
+      <div className="flex gap-2">
+        <button
+          onClick={saveAll}
+          disabled={saving}
+          className="flex-1 bg-studio-accent text-white text-xs font-semibold px-4 py-2 rounded hover:bg-studio-accent/80 transition-colors disabled:opacity-50"
+        >
+          {saving ? 'Saving...' : '💾 Save All'}
+        </button>
+        <button
+          onClick={() => setShowResetConfirm(true)}
+          disabled={saving}
+          className="bg-studio-surface-2 text-studio-text-dim text-xs px-4 py-2 rounded hover:text-white transition-colors disabled:opacity-50"
+        >
+          🔄 Reset
+        </button>
+      </div>
+
+      {/* Effects list */}
+      <div className="space-y-3">
+        {effects.map((effect, index) => (
+          <div
+            key={effect.name}
+            className={`bg-studio-surface-2/50 border rounded-lg overflow-hidden transition-all ${
+              effect.enabled ? 'border-studio-border' : 'border-studio-border/30 opacity-60'
+            }`}
+          >
+            {/* Effect header */}
+            <div className="flex items-center gap-2 px-3 py-2 bg-studio-surface-2/80">
+              <button
+                onClick={() => toggleEffect(index)}
+                className={`w-7 h-7 rounded flex items-center justify-center text-xs transition-all ${
+                  effect.enabled
+                    ? 'bg-studio-accent/20 text-studio-accent'
+                    : 'bg-studio-surface text-studio-text-dim'
+                }`}
+                title={effect.enabled ? 'Disable' : 'Enable'}
+              >
+                {effect.enabled ? '✓' : '○'}
+              </button>
+              <span className="text-sm">{EFFECT_ICONS[effect.name] || '🎛️'}</span>
+              <span className="text-sm font-semibold text-white flex-1">
+                {EFFECT_LABELS[effect.name] || effect.display_name}
+              </span>
+              <span className={`text-[10px] px-2 py-0.5 rounded ${
+                effect.enabled ? 'bg-green-900/30 text-green-400' : 'bg-studio-surface text-studio-text-dim'
+              }`}>
+                {effect.enabled ? 'ON' : 'OFF'}
+              </span>
+              {/* Reset individual button */}
+              <button
+                onClick={() => resetEffect(index)}
+                className="text-studio-text-dim hover:text-studio-warning transition-colors px-1"
+                title={`Reset ${EFFECT_LABELS[effect.name] || effect.display_name} to defaults`}
+              >
+                ↺
+              </button>
+              {/* Move buttons */}
+              <button
+                onClick={() => moveEffect(index, 'up')}
+                disabled={index === 0}
+                className="text-studio-text-dim hover:text-white disabled:opacity-30 px-1"
+                title="Move up"
+              >
+                ▲
+              </button>
+              <button
+                onClick={() => moveEffect(index, 'down')}
+                disabled={index === effects.length - 1}
+                className="text-studio-text-dim hover:text-white disabled:opacity-30 px-1"
+                title="Move down"
+              >
+                ▼
+              </button>
+            </div>
+
+            {/* Effect parameters */}
+            <div className="px-3 py-2 space-y-2">
+              {effect.name === 'gain' && (
+                <SliderParam
+                  label="Gain (dB)"
+                  value={effect.params.gain_db as number}
+                  min={-20}
+                  max={20}
+                  step={0.5}
+                  unit="dB"
+                  onChange={(v) => updateParam(index, 'gain_db', v)}
+                />
+              )}
+
+              {effect.name === 'graphic_eq' && (
+                <div>
+                  <div className="text-[10px] text-studio-text-dim mb-1">10-Band EQ</div>
+                  <div className="flex gap-1 items-end h-24">
+                    {Object.entries(effect.params.bands as Record<string, number>).map(([freq, gain]) => (
+                      <div key={freq} className="flex-1 flex flex-col items-center gap-0.5">
+                        <div className="relative w-full h-16 bg-studio-bg rounded-sm overflow-hidden">
+                          <div
+                            className="absolute bottom-0 left-0 right-0 bg-studio-accent/60 transition-all"
+                            style={{
+                              height: `${((gain as number) + 12) / 24 * 100}%`,
+                            }}
+                          />
+                          <input
+                            type="range"
+                            min={-12}
+                            max={12}
+                            step={0.5}
+                            value={gain as number}
+                            onChange={(e) => updateEqBand(freq, parseFloat(e.target.value))}
+                            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                            style={{ WebkitAppearance: 'slider-vertical' as any, appearance: 'slider-vertical' as any, writingMode: 'bt-lr' as any }}
+                          />
+                        </div>
+                        <span className="text-[8px] text-studio-text-dim">{freq.replace('000', 'k')}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {effect.name === 'compressor' && (
+                <div className="space-y-1.5">
+                  <SliderParam
+                    label="Threshold"
+                    value={effect.params.threshold_db as number}
+                    min={-60}
+                    max={0}
+                    step={1}
+                    unit="dB"
+                    onChange={(v) => updateParam(index, 'threshold_db', v)}
+                  />
+                  <SliderParam
+                    label="Ratio"
+                    value={effect.params.ratio as number}
+                    min={1}
+                    max={20}
+                    step={0.5}
+                    unit=":1"
+                    onChange={(v) => updateParam(index, 'ratio', v)}
+                  />
+                  <SliderParam
+                    label="Attack"
+                    value={effect.params.attack_ms as number}
+                    min={0.1}
+                    max={100}
+                    step={0.1}
+                    unit="ms"
+                    onChange={(v) => updateParam(index, 'attack_ms', v)}
+                  />
+                  <SliderParam
+                    label="Release"
+                    value={effect.params.release_ms as number}
+                    min={10}
+                    max={1000}
+                    step={10}
+                    unit="ms"
+                    onChange={(v) => updateParam(index, 'release_ms', v)}
+                  />
+                  <SliderParam
+                    label="Makeup Gain"
+                    value={effect.params.makeup_gain_db as number}
+                    min={0}
+                    max={20}
+                    step={0.5}
+                    unit="dB"
+                    onChange={(v) => updateParam(index, 'makeup_gain_db', v)}
+                  />
+                  <SliderParam
+                    label="Knee"
+                    value={effect.params.knee_db as number}
+                    min={0}
+                    max={12}
+                    step={1}
+                    unit="dB"
+                    onChange={(v) => updateParam(index, 'knee_db', v)}
+                  />
+                </div>
+              )}
+
+              {effect.name === 'autoamp' && (
+                <div className="space-y-1.5">
+                  <SliderParam
+                    label="Target RMS"
+                    value={effect.params.target_rms_db as number}
+                    min={-30}
+                    max={0}
+                    step={1}
+                    unit="dB"
+                    onChange={(v) => updateParam(index, 'target_rms_db', v)}
+                  />
+                  <SliderParam
+                    label="Attack"
+                    value={effect.params.attack_ms as number}
+                    min={10}
+                    max={5000}
+                    step={50}
+                    unit="ms"
+                    onChange={(v) => updateParam(index, 'attack_ms', v)}
+                  />
+                  <SliderParam
+                    label="Release"
+                    value={effect.params.release_ms as number}
+                    min={100}
+                    max={10000}
+                    step={100}
+                    unit="ms"
+                    onChange={(v) => updateParam(index, 'release_ms', v)}
+                  />
+                  <SliderParam
+                    label="Max Gain"
+                    value={effect.params.max_gain_db as number}
+                    min={0}
+                    max={24}
+                    step={1}
+                    unit="dB"
+                    onChange={(v) => updateParam(index, 'max_gain_db', v)}
+                  />
+                  <SliderParam
+                    label="Min Gain"
+                    value={effect.params.min_gain_db as number}
+                    min={-24}
+                    max={0}
+                    step={1}
+                    unit="dB"
+                    onChange={(v) => updateParam(index, 'min_gain_db', v)}
+                  />
+                </div>
+              )}
+
+              {effect.name === 'gap_killer' && (
+                <div className="space-y-1.5">
+                  <SliderParam
+                    label="Start Trim"
+                    value={effect.params.start_trim_ms as number}
+                    min={0}
+                    max={5000}
+                    step={100}
+                    unit="ms"
+                    onChange={(v) => updateParam(index, 'start_trim_ms', v)}
+                  />
+                  <SliderParam
+                    label="End Trim"
+                    value={effect.params.end_trim_ms as number}
+                    min={0}
+                    max={5000}
+                    step={100}
+                    unit="ms"
+                    onChange={(v) => updateParam(index, 'end_trim_ms', v)}
+                  />
+                  <SliderParam
+                    label="Threshold"
+                    value={effect.params.threshold_db as number}
+                    min={-80}
+                    max={-20}
+                    step={1}
+                    unit="dB"
+                    onChange={(v) => updateParam(index, 'threshold_db', v)}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Info text */}
+      <div className="text-[10px] text-studio-text-dim text-center">
+        Effects are processed in order from top to bottom. Drag to reorder.
+      </div>
+
+      {/* Reset confirmation dialog */}
+      {showResetConfirm && (
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60">
+          <div className="bg-studio-surface border border-studio-border rounded-lg shadow-2xl p-6 w-[360px]">
+            <h3 className="text-base font-semibold text-white mb-2">⚠️ Reset FX to defaults?</h3>
+            <p className="text-sm text-studio-text-dim mb-6">
+              This will restore all effects to their default values. 
+              Any custom settings will be lost.
+            </p>
+            <div className="flex justify-end gap-3">
+              <button
+                onClick={() => setShowResetConfirm(false)}
+                className="px-4 py-2 text-sm text-studio-text-dim hover:text-white transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => {
+                  setShowResetConfirm(false);
+                  resetDefaults();
+                }}
+                className="px-4 py-2 text-sm bg-studio-warning/20 text-studio-warning rounded hover:bg-studio-warning/30 transition-colors"
+              >
+                🔄 Yes, Reset
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Slider Param Component ─────────────────────────────────────────────
+
+function SliderParam({
+  label,
+  value,
+  min,
+  max,
+  step,
+  unit,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  unit: string;
+  onChange: (v: number) => void;
+}) {
+  const pct = ((value - min) / (max - min)) * 100;
+
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-[11px] text-studio-text-dim w-20 shrink-0">{label}</span>
+      <div className="flex-1 relative">
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onChange={(e) => onChange(parseFloat(e.target.value))}
+          className="w-full h-1.5 bg-studio-bg rounded-full appearance-none cursor-pointer
+            [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3
+            [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-studio-accent
+            [&::-webkit-slider-thumb]:shadow-[0_0_6px_rgba(6,182,212,0.5)]
+            [&::-webkit-slider-thumb]:cursor-pointer"
+          style={{
+            background: `linear-gradient(to right, #06B6D4 ${pct}%, #1a1d24 ${pct}%)`,
+          }}
+        />
+      </div>
+      <span className="text-[11px] text-studio-text-dim w-14 text-right font-mono">
+        {value >= 0 ? '+' : ''}{value}{unit}
+      </span>
+    </div>
+  );
+}
