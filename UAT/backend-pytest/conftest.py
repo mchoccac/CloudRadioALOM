@@ -124,7 +124,7 @@ async def app():
             return TrackStatus(
                 track_name="", artist="", title="", duration=0.0,
                 position=0.0, volume=0.8, is_playing=False, is_paused=False,
-                state=PlaybackState.STOPPED, vu_level=-60.0,
+                state=PlaybackState.stopped, vu_level=-60.0,
                 queue_position=0, queue_length=len(self._queue),
                 current_index=self._current_index, next_track="",
                 mic_active=False, queue=[],
@@ -150,7 +150,13 @@ async def app():
         @property
         def icecast_client(self): return MagicMock()
 
-    engine_mod.get_engine = lambda: _MockEngine()
+    _mock_engine = _MockEngine()
+    _get_mock_engine = lambda: _mock_engine
+    engine_mod.get_engine = _get_mock_engine
+    import app.api.routes as routes_mod
+    import app.api.websocket as ws_mod
+    routes_mod.get_engine = _get_mock_engine
+    ws_mod.get_engine = _get_mock_engine
     return _app
 
 @pytest_asyncio.fixture(scope="session")

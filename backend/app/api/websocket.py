@@ -101,7 +101,10 @@ class ConnectionManager:
         except Exception as e:
             logger.error(f"Redis Pub/Sub broadcast error: {e}")
         finally:
-            await pubsub.unsubscribe("radio_status")
+            try:
+                await pubsub.unsubscribe("radio_status")
+            finally:
+                await pubsub.aclose()
             logger.info("Unsubscribed from radio_status channel")
 
 
@@ -114,27 +117,25 @@ async def websocket_endpoint(websocket: WebSocket, token: str | None = None):
     WebSocket endpoint at /ws/status.
     Sends TrackStatus JSON at 10Hz.
     Also accepts incoming messages for control commands.
-    
-    Optional JWT token can be passed as a query parameter for authentication.
-    If auth is required and no valid token is provided, the connection is rejected.
+    Requires a valid JWT access token passed as query parameter.
     """
-    # Optional JWT validation
     token = token or websocket.query_params.get("token")
+    if not token:
+        await websocket.close(code=4001, reason="Authentication required")
+        return
+
     current_user = None
-    if token:
-        from app.auth.jwt import decode_token
-        payload = decode_token(token)
-        if payload is None:
-            await websocket.close(code=4001, reason="Invalid or expired token")
-            return
-        # Try to get the user from the database
-        try:
-            from app.auth.deps import validate_ws_token
-            async for session in get_session():
-                current_user = await validate_ws_token(token, session)
-                break
-        except Exception:
-            pass
+    try:
+        from app.auth.deps import validate_ws_token
+        async for session in get_session():
+            current_user = await validate_ws_token(token, session)
+            break
+    except Exception as e:
+        logger.error(f"WebSocket auth error: {e}")
+
+    if current_user is None:
+        await websocket.close(code=4001, reason="Invalid or expired token")
+        return
     
     await manager.connect(websocket)
     try:
@@ -164,9 +165,37 @@ async def _persist_queue(engine):
         logger.warning(f"Could not persist queue: {e}")
 
 
+WS_ACTION_PERMISSIONS = {
+    "play": "playback_control",
+    "pause": "playback_control",
+    "stop": "playback_control",
+    "next": "playback_control",
+    "prev": "playback_control",
+    "jump_to_queue": "playback_control",
+    "seek": "playback_control",
+    "set_volume": "playback_control",
+    "add_to_queue": "edit_queue",
+    "remove_from_queue": "edit_queue",
+    "reorder_queue": "edit_queue",
+    "cart_play": "manage_cartwall",
+    "cart_stop": "manage_cartwall",
+    "set_relay": "edit_settings",
+    "simulate_relay_drop": "edit_settings",
+    "mic_on": "use_mic",
+    "mic_off": "use_mic",
+}
+
+
 async def _handle_ws_message(websocket: WebSocket, msg: dict, current_user=None):
     """Handle incoming WebSocket control messages."""
     action = msg.get("action")
+    required_perm = WS_ACTION_PERMISSIONS.get(action)
+    if required_perm is not None:
+        from app.auth.deps import user_has_permission
+        if not user_has_permission(current_user, required_perm):
+            await websocket.send_json({"error": f"Missing required permission: {required_perm}"})
+            return
+
     engine = get_engine()
 
     if action == "play":

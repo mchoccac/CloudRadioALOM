@@ -27,12 +27,17 @@ from app.models.models import FileType, MusicTrack, TrackTag, AppSetting
 from app.services.library_scanner import LibraryScanner
 from app.utils.waveform import generate_waveform_peaks
 from app.api.settings import _set_setting
+from app.auth.deps import get_current_user
 
 _scan_in_progress = False
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/library", tags=["Music Library"])
+router = APIRouter(
+    prefix="/api/library",
+    tags=["Music Library"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 # ─── Track CRUD ────────────────────────────────────────────────────────

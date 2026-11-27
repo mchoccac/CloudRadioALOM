@@ -18,10 +18,15 @@ from sqlalchemy import select
 from app.database import get_session
 from app.models.models import CartWallConfig
 from app.engine.radio_engine import get_engine
+from app.auth.deps import get_current_user
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/cartwall", tags=["Cart Wall"])
+router = APIRouter(
+    prefix="/api/cartwall",
+    tags=["Cart Wall"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 # ─── Schemas ────────────────────────────────────────────────────────────

@@ -23,10 +23,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_session
 from app.models.models import PlaybackLog
 from app.models.royalty_log import RoyaltyLog
+from app.auth.deps import get_current_user
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/reports", tags=["reports"])
+router = APIRouter(
+    prefix="/api/reports",
+    tags=["reports"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 @router.get("/generate")

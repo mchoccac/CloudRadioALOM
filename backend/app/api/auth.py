@@ -22,7 +22,8 @@ from app.auth.jwt import (
     decode_token,
 )
 from app.auth.password import hash_password, verify_password_async
-from app.auth.deps import get_current_user, get_optional_user
+from app.auth.deps import get_current_user, get_optional_user, bearer_scheme, _get_user_from_token
+from fastapi.security import HTTPAuthorizationCredentials
 from app.database import get_session
 from app.models.models import User, AppSetting
 from app.models.schemas import (
@@ -111,14 +112,21 @@ async def login(
 
 @router.post("/refresh", response_model=LoginResponse)
 async def refresh_token(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
     session: AsyncSession = Depends(get_session),
-    user: User = Depends(get_optional_user),
 ):
     """
     Refresh the access token using a valid refresh token.
 
     The refresh token should be passed as Bearer token in the Authorization header.
     """
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired refresh token",
+        )
+
+    user = await _get_user_from_token(credentials.credentials, session, expected_type="refresh")
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

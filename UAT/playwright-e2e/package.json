@@ -1,0 +1,19 @@
+{
+  "name": "cloud-radio-alom-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "End-to-End Playwright test suite for Cloud Radio ALOM",
+  "scripts": {
+    "test": "playwright test",
+    "test:auth": "playwright test tests/01-auth-and-lock.spec.ts",
+    "test:smoke": "playwright test tests/01-auth-and-lock.spec.ts tests/02-studio-layout-and-ws.spec.ts",
+    "test:security": "playwright test tests/08-security-regression.spec.ts",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.49.0",
+    "@types/node": "^20.11.0",
+    "dotenv": "^16.4.5",
+    "typescript": "^5.4.5"
+  }
+}

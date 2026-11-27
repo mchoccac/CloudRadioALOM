@@ -15,10 +15,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
 from app.engine.dsp_processor import get_dsp_chain
+from app.auth.deps import require_permission, PERM_EDIT_DSP
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/settings/fx", tags=["fx"])
+router = APIRouter(
+    prefix="/api/settings/fx",
+    tags=["fx"],
+    dependencies=[Depends(require_permission(PERM_EDIT_DSP))],
+)
 
 
 @router.get("")

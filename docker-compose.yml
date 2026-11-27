@@ -88,6 +88,7 @@ services:
       - DB_NAME=${POSTGRES_DB}
       - REDIS_HOST=${REDIS_HOST}
       - REDIS_PORT=${REDIS_PORT}
+      - JWT_SECRET=${JWT_SECRET:-cloud-radio-alom-change-me-in-production}
     restart: unless-stopped
     healthcheck:
       test: [ "CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:${STREAM_PORT}/api/status').read()\"" ]
@@ -99,13 +100,13 @@ services:
   uat-tests:
     profiles: ["tests"]
     build:
-      context: ./UAT
+      context: ./UAT/backend-pytest
       dockerfile: Dockerfile
     image: cloud-radio-alom-uat-tests:v1.0.0
     container_name: cloud-radio-alom-uat-tests
     volumes:
       - ./backend:/app
-      - ./UAT:/uat
+      - ./UAT/backend-pytest:/uat
     environment:
       - AUDIO_DIR=/uat/test_audio
       - ARCHIVE_DIR=/uat/test_archive
@@ -128,3 +129,25 @@ services:
       - NEXT_PUBLIC_WS_URL=${NEXT_PUBLIC_WS_URL}
       - WATCHPACK_POLLING=${WATCHPACK_POLLING}
     restart: unless-stopped
+
+  playwright-tests:
+    profiles: ["e2e"]
+    build:
+      context: ./UAT/playwright-e2e
+      dockerfile: Dockerfile
+    image: cloud-radio-alom-playwright:v1.0.0
+    container_name: cloud-radio-alom-playwright
+    network_mode: "host"
+    env_file:
+      - .env
+    environment:
+      - E2E_BASE_URL=${E2E_BASE_URL:-http://localhost:3000}
+      - E2E_API_URL=${E2E_API_URL:-http://localhost:8000}
+      - E2E_USERNAME=${E2E_USERNAME:-admin}
+      - E2E_PASSWORD=${E2E_PASSWORD:-admin}
+      - E2E_PIN=${E2E_PIN:-1234}
+      - CI=true
+    volumes:
+      - ./UAT/playwright-e2e/playwright-report:/tests/playwright-report
+      - ./UAT/playwright-e2e/test-results:/tests/test-results
+    ipc: host

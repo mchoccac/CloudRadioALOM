@@ -10,7 +10,7 @@ redis_client = None
 async def init_redis():
     global redis_client
     redis_url = f"redis://{settings.redis_host}:{settings.redis_port}"
-    redis_client = redis.from_url(redis_url, decode_responses=True)
+    redis_client = redis.from_url(redis_url, decode_responses=True, max_connections=100)
     logger.info(f"Connected to Redis at {redis_url}")
     return redis_client
 

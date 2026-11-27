@@ -28,7 +28,7 @@ from app.api.websocket import websocket_endpoint, mic_websocket_endpoint, audio_
 
 from app.scheduler.scheduler import get_scheduler
 from app.redis_client import init_redis, close_redis
-from app.database import get_session
+from app.database import get_session, init_db
 
 # Configure logging
 logging.basicConfig(
@@ -87,12 +87,12 @@ async def lifespan(app: FastAPI):
                 logger.error(f"Auto-DJ Worker error: {e}")
             await asyncio.sleep(2)
             
+    # Initialize DB and Redis BEFORE starting background workers
+    await init_db()
+    await init_redis()
+
     import asyncio
     worker_task = asyncio.create_task(auto_dj_worker_loop())
-
-    
-    # Initialize Redis
-    await init_redis()
 
     from app.engine.radio_engine import get_engine
     engine = get_engine()
@@ -332,6 +332,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Public health/status endpoints (must be registered before authenticated api_router)
+@app.get("/api/status")
+@app.get("/api/health")
+async def api_status():
+    """Health check endpoint for Docker healthcheck and monitoring."""
+    return {"status": "ok", "service": "Cloud Radio ALOM"}
+
+
 # Include REST API routes
 app.include_router(api_router)
 app.include_router(library_router)
@@ -351,14 +359,6 @@ app.include_router(rss_router)
 app.add_websocket_route("/ws/status", websocket_endpoint)
 app.add_websocket_route("/ws/mic", mic_websocket_endpoint)
 app.add_websocket_route("/ws/audio", audio_websocket_endpoint)
-
-
-
-@app.get("/api/status")
-@app.get("/api/health")
-async def api_status():
-    """Health check endpoint for Docker healthcheck and monitoring."""
-    return {"status": "ok", "service": "Cloud Radio ALOM"}
 
 
 @app.get("/")

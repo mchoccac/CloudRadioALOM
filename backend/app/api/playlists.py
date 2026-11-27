@@ -14,10 +14,15 @@ from app.database import get_session
 from app.services import playlist_service
 from app.engine.radio_engine import get_engine
 from app.services.redis_queue import get_queue as get_redis_queue
+from app.auth.deps import get_current_user
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/playlists", tags=["playlists"])
+router = APIRouter(
+    prefix="/api/playlists",
+    tags=["playlists"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 # ─── Playlist CRUD ───────────────────────────────────────────────────────

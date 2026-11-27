@@ -23,10 +23,15 @@ from app.models.models import AppSetting
 from app.services.stream_archiver import get_archiver, FORMAT_CONFIG
 from app.engine.radio_engine import get_engine
 from app.redis_client import get_redis
+from app.auth.deps import get_current_user
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/archive", tags=["archive"])
+router = APIRouter(
+    prefix="/api/archive",
+    tags=["archive"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 class ArchiveToggleRequest(BaseModel):
@@ -187,10 +192,13 @@ async def list_archive_files(db: AsyncSession = Depends(get_session)):
 @router.get("/download/{filename:path}")
 async def download_archive_file(filename: str):
     """Download an archive recording file."""
-    filepath = os.path.join(settings.archive_dir, filename)
-    if not os.path.isfile(filepath):
+    base_dir = Path(settings.archive_dir).resolve()
+    target_path = (base_dir / filename).resolve()
+    if not target_path.is_relative_to(base_dir) or target_path == base_dir:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    if not target_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(filepath, filename=filename, media_type="audio/mpeg")
+    return FileResponse(str(target_path), filename=target_path.name, media_type="audio/mpeg")
 
 
 @router.post("/toggle")

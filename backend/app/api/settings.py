@@ -18,10 +18,15 @@ from app.models.models import AppSetting, FileType
 from app.config import settings as app_settings
 from app.engine.radio_engine import get_engine
 from app.models.schemas import SilenceDetectorSettings
+from app.auth.deps import get_current_user
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/settings", tags=["Settings"])
+router = APIRouter(
+    prefix="/api/settings",
+    tags=["Settings"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 # ─── Schemas ────────────────────────────────────────────────────────────

@@ -13,7 +13,10 @@ Dependencias:
   - RssFetcher singleton (procesamiento de feeds)
 """
 
+import ipaddress
 import logging
+import socket
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -29,10 +32,36 @@ from app.models.schemas import (
     RssFeedCheckResponse,
 )
 from app.services.rss_fetcher import get_rss_fetcher
+from app.auth.deps import require_permission, PERM_MANAGE_SCHEDULER
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/rss", tags=["rss"])
+router = APIRouter(
+    prefix="/api/rss",
+    tags=["rss"],
+    dependencies=[Depends(require_permission(PERM_MANAGE_SCHEDULER))],
+)
+
+
+def _validate_rss_url_safe(url: str) -> None:
+    """Validate RSS URL to prevent SSRF against internal/private network targets."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
+        raise HTTPException(status_code=400, detail="URL de feed RSS no permitida (host interno)")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise HTTPException(status_code=400, detail="URL de feed RSS no permitida (IP privada o reservada)")
+    except ValueError:
+        # Hostname: resolve and check if it points to internal IPs
+        try:
+            for info in socket.getaddrinfo(host, None):
+                resolved_ip = ipaddress.ip_address(info[4][0])
+                if resolved_ip.is_private or resolved_ip.is_loopback or resolved_ip.is_link_local or resolved_ip.is_reserved:
+                    raise HTTPException(status_code=400, detail="URL de feed RSS apunta a una red interna")
+        except socket.gaierror:
+            pass
 
 
 # ═════════════════════════════════════════════════════════════════════════
@@ -119,6 +148,7 @@ async def create_rss_feed(
             status_code=400,
             detail="La URL proporcionada no tiene un formato válido",
         )
+    _validate_rss_url_safe(url)
 
     # ── Validar target_event_id si se proporciona ────────────────────
     if feed_data.target_event_id:

@@ -40,6 +40,8 @@ import { LoginScreen } from '../components/LoginScreen';
 import { AdminPanel } from '../components/AdminPanel';
 import { Settings as SettingsIcon, Radio as RadioIcon, ListMusic, Library, FolderHeart, Activity, LogOut, Lock, Shield } from 'lucide-react';
 
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+
 type CenterTab = 'playlist' | 'library' | 'saved';
 type LeftTab = 'voicetrack' | 'teaser';
 
@@ -71,7 +73,7 @@ export default function Home() {
 
   // Load UI settings on mount
   useEffect(() => {
-    fetch('http://localhost:8000/api/settings/ui')
+    fetch(`${API_BASE}/api/settings/ui`)
       .then(res => res.json())
       .then(data => {
         setCartwallCollapsed(data.cartwall_collapsed ?? false);
@@ -83,7 +85,7 @@ export default function Home() {
   const handleToggleCartwall = useCallback(() => {
     const newVal = !cartwallCollapsed;
     setCartwallCollapsed(newVal);
-    fetch('http://localhost:8000/api/settings/ui', {
+    fetch(`${API_BASE}/api/settings/ui`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ cartwall_collapsed: newVal }),
@@ -93,7 +95,7 @@ export default function Home() {
   const handleToggleScheduler = useCallback(() => {
     const newVal = !schedulerCollapsed;
     setSchedulerCollapsed(newVal);
-    fetch('http://localhost:8000/api/settings/ui', {
+    fetch(`${API_BASE}/api/settings/ui`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ scheduler_collapsed: newVal }),
@@ -102,7 +104,7 @@ export default function Home() {
 
   // Settings drawer state
   const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false);
-  const [settingsPanel, setSettingsPanel] = useState<'crossfade' | 'microphone' | 'library' | 'silence' | 'fx' | 'waveform' | 'autodj' | 'reports' | 'archive' | 'broadcast' | 'timetemp' | 'rss' | 'relay'>('crossfade');
+  const [settingsPanel, setSettingsPanel] = useState<'crossfade' | 'microphone' | 'library' | 'silence' | 'fx' | 'waveform' | 'autodj' | 'reports' | 'archive' | 'broadcast' | 'timetemp' | 'rss' | 'relay' | 'troubleshooting'>('crossfade');
 
   // Admin panel drawer state
   const [adminDrawerOpen, setAdminDrawerOpen] = useState(false);
@@ -192,7 +194,7 @@ export default function Home() {
   }, [radio]);
 
   const handleClear = useCallback(() => {
-    fetch('http://localhost:8000/api/queue/clear', { method: 'POST' })
+    fetch(`${API_BASE}/api/queue/clear`, { method: 'POST' })
       .catch(err => console.error('Error clearing queue:', err));
   }, []);
 
@@ -204,7 +206,7 @@ export default function Home() {
     if (isGeneratingTeaser) return;
     setIsGeneratingTeaser(true);
     try {
-      let url = 'http://localhost:8000/api/auto-dj/generate-teaser';
+      let url = `${API_BASE}/api/auto-dj/generate-teaser`;
       if (typeof startIndex === 'number') {
         url += `?start_index=${startIndex}`;
       }

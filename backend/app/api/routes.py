@@ -22,11 +22,16 @@ from app.database import get_session
 from app.services.queue_persistence import save_queue_to_db
 from app.services.redis_queue import add_to_queue, remove_from_queue, reorder_queue, get_queue
 from app.models.models import SchedulerEventDB
+from app.auth.deps import get_current_user
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api", tags=["radio"])
+router = APIRouter(
+    prefix="/api",
+    tags=["radio"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 @router.get("/status", response_model=TrackStatus)

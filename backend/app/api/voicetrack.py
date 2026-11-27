@@ -94,12 +94,17 @@ async def upload_voice_track(
     if not current_user.use_mic and not current_user.full_access:
         raise HTTPException(status_code=403, detail="Not authorized to use mic/voice tracks")
 
-    # Save uploaded temp file
-    temp_filename = f"temp_{uuid.uuid4()}_{file.filename}"
+    # Save uploaded temp file safely (strip directory components and limit size)
+    safe_name = Path(file.filename or "upload.bin").name
+    temp_filename = f"temp_{uuid.uuid4()}_{safe_name}"
     temp_path = VOICETRACK_DIR / temp_filename
-    
+
+    max_bytes = 50 * 1024 * 1024  # 50 MB limit
+    content = await file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=413, detail="Uploaded voice track exceeds 50 MB limit")
+
     with open(temp_path, "wb") as f:
-        content = await file.read()
         f.write(content)
 
     final_filename = f"vt_{uuid.uuid4()}.wav"

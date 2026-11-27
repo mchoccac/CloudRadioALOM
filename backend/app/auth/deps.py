@@ -61,70 +61,14 @@ PERMISSION_ATTR_MAP = {
 
 # ─── Current User Extraction ───────────────────────────────────────────
 
-async def get_current_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
-    session: AsyncSession = Depends(get_session),
+async def _get_user_from_token(
+    token: str,
+    session: AsyncSession,
+    expected_type: str = "access",
 ) -> Optional["User"]:
-    """
-    Extract and validate the current user from the JWT token.
-
-    Returns the User object if valid, None if no token provided.
-    Raises 401 if token is invalid or user not found.
-    """
-    if credentials is None:
-        return None
-
-    token = credentials.credentials
+    """Decode JWT, verify token type, and load active User from DB."""
     payload = decode_token(token)
-    if payload is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    user_id = payload.get("sub")
-    if user_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token payload",
-        )
-
-    try:
-        user_id_int = int(user_id)
-    except (ValueError, TypeError):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid user ID in token",
-        )
-
-    result = await session.execute(select(User).where(User.id == user_id_int))
-    user = result.scalar_one_or_none()
-
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found",
-        )
-
-    return user
-
-
-async def get_optional_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
-    session: AsyncSession = Depends(get_session),
-) -> Optional["User"]:
-    """
-    Like get_current_user but returns None instead of raising 401
-    when no token is provided. Useful for endpoints that work
-    both authenticated and unauthenticated.
-    """
-    if credentials is None:
-        return None
-
-    token = credentials.credentials
-    payload = decode_token(token)
-    if payload is None:
+    if payload is None or payload.get("type") != expected_type:
         return None
 
     user_id = payload.get("sub")
@@ -138,6 +82,56 @@ async def get_optional_user(
 
     result = await session.execute(select(User).where(User.id == user_id_int))
     return result.scalar_one_or_none()
+
+
+async def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    session: AsyncSession = Depends(get_session),
+) -> "User":
+    """
+    Extract and validate the current user from the JWT access token.
+
+    Raises 401 if no token or invalid token, 403 if user is disabled.
+    """
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user = await _get_user_from_token(credentials.credentials, session, expected_type="access")
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is disabled",
+        )
+
+    return user
+
+
+async def get_optional_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    session: AsyncSession = Depends(get_session),
+) -> Optional["User"]:
+    """
+    Like get_current_user but returns None instead of raising 401
+    when no token is provided or token is invalid.
+    """
+    if credentials is None:
+        return None
+
+    user = await _get_user_from_token(credentials.credentials, session, expected_type="access")
+    if user is None or not user.is_active:
+        return None
+    return user
 
 
 # ─── Permission Checker ────────────────────────────────────────────────
@@ -196,29 +190,18 @@ def require_permission(permission: str):
 
 async def validate_ws_token(token: Optional[str], session: AsyncSession) -> Optional["User"]:
     """
-    Validate a JWT token from a WebSocket query parameter.
+    Validate a JWT access token from a WebSocket query parameter.
 
     Used in websocket_endpoint to authenticate the connection.
-    Returns the User if valid, None otherwise.
+    Returns the active User if valid, None otherwise.
     """
     if not token:
         return None
 
-    payload = decode_token(token)
-    if payload is None:
+    user = await _get_user_from_token(token, session, expected_type="access")
+    if user is None or not user.is_active:
         return None
-
-    user_id = payload.get("sub")
-    if user_id is None:
-        return None
-
-    try:
-        user_id_int = int(user_id)
-    except (ValueError, TypeError):
-        return None
-
-    result = await session.execute(select(User).where(User.id == user_id_int))
-    return result.scalar_one_or_none()
+    return user
 
 
 def user_has_permission(user: Optional["User"], permission: str) -> bool:

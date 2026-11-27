@@ -25,6 +25,7 @@ frontend/*.tsbuildinfo
 
 # Python / Backend
 __pycache__/
+**/__pycache__/
 */__pycache__/
 */*/__pycache__/
 *.py[cod]
@@ -37,6 +38,15 @@ venv/
 .venv/
 env/
 
+# Playwright / UAT Test Results
+playwright-report/
+UAT/playwright-e2e/playwright-report/
+test-results/
+UAT/playwright-e2e/test-results/
+blob-report/
+playwright/.cache/
+UAT/backend-pytest/test.db
+
 # OS & Editor files
 .DS_Store
 Thumbs.db
@@ -44,3 +54,4 @@ Thumbs.db
 *.swo
 revisar.md
 task_progress.md
+AGENTS.md

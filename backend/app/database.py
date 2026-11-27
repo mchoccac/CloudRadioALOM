@@ -8,6 +8,7 @@ Uses SQLAlchemy async with PostgreSQL (via asyncpg) for:
 - User accounts and settings
 """
 
+import asyncio
 import logging
 import uuid
 from typing import AsyncGenerator, Optional
@@ -192,6 +193,7 @@ class Base(DeclarativeBase):
 # Engine and session factory - initialized lazily
 _engine = None
 _async_session_maker = None
+_init_lock = asyncio.Lock()
 
 
 def get_database_url() -> str:
@@ -340,7 +342,9 @@ async def close_db() -> None:
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
     """Get an async database session (for FastAPI dependency injection)."""
     if _async_session_maker is None:
-        await init_db()
+        async with _init_lock:
+            if _async_session_maker is None:
+                await init_db()
 
     async with _async_session_maker() as session:
         try:
