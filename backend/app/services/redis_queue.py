@@ -47,15 +47,14 @@ async def add_to_queue(filename: str, is_scheduled: bool = False, voice_track_id
     vt_outro_overlap = 0.0
     
     if voice_track_id:
-        from app.database import get_session
+        from app.database import get_session_sync
         from app.models.models import VoiceTrackDB
-        async for session in get_session():
+        async with get_session_sync()() as session:
             vt = await session.get(VoiceTrackDB, voice_track_id)
             if vt:
                 vt_filename = vt.filename
                 vt_intro_overlap = vt.intro_overlap
                 vt_outro_overlap = vt.outro_overlap
-            break
             
     track = {
         "id": str(uuid.uuid4()),
@@ -88,26 +87,51 @@ async def pop_next_track() -> Dict[str, Any]:
         return json.loads(item)
     return None
 
+_LUA_REMOVE_AT = """
+local key = KEYS[1]
+local idx = tonumber(ARGV[1]) + 1
+local len = redis.call('LLEN', key)
+if idx < 1 or idx > len then
+    return 0
+end
+local items = redis.call('LRANGE', key, 0, -1)
+table.remove(items, idx)
+redis.call('DEL', key)
+if #items > 0 then
+    redis.call('RPUSH', key, unpack(items))
+end
+return 1
+"""
+
+_LUA_REORDER = """
+local key = KEYS[1]
+local from_idx = tonumber(ARGV[1]) + 1
+local to_idx = tonumber(ARGV[2]) + 1
+local len = redis.call('LLEN', key)
+if from_idx < 1 or from_idx > len then
+    return 0
+end
+if to_idx < 1 then to_idx = 1 end
+if to_idx > len then to_idx = len end
+local items = redis.call('LRANGE', key, 0, -1)
+local item = table.remove(items, from_idx)
+table.insert(items, to_idx, item)
+redis.call('DEL', key)
+if #items > 0 then
+    redis.call('RPUSH', key, unpack(items))
+end
+return 1
+"""
+
+
 async def remove_from_queue(index: int) -> bool:
-    """Remove a track at a specific index."""
+    """Atomically remove a track at a specific index via Redis Lua script."""
     redis = get_redis()
-    if not redis:
+    if not redis or index < 0:
         return False
-        
-    # Read-modify-write (simple approach for low concurrency)
-    items = await redis.lrange(QUEUE_KEY, 0, -1)
-    if index < 0 or index >= len(items):
-        return False
-        
-    items.pop(index)
-    
-    # Rewrite queue
-    async with redis.pipeline(transaction=True) as pipe:
-        pipe.delete(QUEUE_KEY)
-        if items:
-            pipe.rpush(QUEUE_KEY, *items)
-        await pipe.execute()
-    return True
+
+    res = await redis.eval(_LUA_REMOVE_AT, 1, QUEUE_KEY, str(index))
+    return bool(res)
 
 async def lpush_to_queue(item: Dict[str, Any]) -> Dict[str, Any]:
     """Prepend a track to the front of the Redis queue (LPUSH)."""
@@ -135,27 +159,13 @@ async def clear_queue() -> bool:
 
 
 async def reorder_queue(from_index: int, to_index: int) -> bool:
-    """Reorder queue by moving item from_index to to_index."""
+    """Atomically reorder queue by moving item from_index to to_index via Redis Lua script."""
     redis = get_redis()
-    if not redis:
+    if not redis or from_index < 0:
         return False
-        
-    items = await redis.lrange(QUEUE_KEY, 0, -1)
-    if from_index < 0 or from_index >= len(items):
-        return False
-        
-    # Python list insert logic
-    to_index = max(0, min(to_index, len(items) - 1))
-    
-    item = items.pop(from_index)
-    items.insert(to_index, item)
-    
-    async with redis.pipeline(transaction=True) as pipe:
-        pipe.delete(QUEUE_KEY)
-        if items:
-            pipe.rpush(QUEUE_KEY, *items)
-        await pipe.execute()
-    return True
+
+    res = await redis.eval(_LUA_REORDER, 1, QUEUE_KEY, str(from_index), str(to_index))
+    return bool(res)
 
 
 async def cross_boundary_reorder(engine, from_idx: int, to_idx: int) -> bool:

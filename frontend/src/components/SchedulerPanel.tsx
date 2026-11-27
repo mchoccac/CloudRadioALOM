@@ -95,6 +95,12 @@ const ACTION_OPTIONS = [
   { value: 'setvol', label: '🔊 Set Volume', needsFile: false },
   { value: 'next', label: '⏭️ Next Track', needsFile: false },
   { value: 'pause', label: '⏸️ Pause', needsFile: false },
+  { value: 'enable_autodj', label: '🤖 Enable Auto-DJ', needsFile: false },
+  { value: 'disable_autodj', label: '⏸ Enable/Pause Auto-DJ Off', needsFile: false },
+  { value: 'start_relay', label: '🌍 Start Network Relay', needsFile: false },
+  { value: 'stop_relay', label: '🛑 Stop Network Relay', needsFile: false },
+  { value: 'play_random_category', label: '🎲 Play Random Category', needsFile: false },
+  { value: 'scan_library', label: '📚 Scan Music Library', needsFile: false },
 ];
 
 function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps) {

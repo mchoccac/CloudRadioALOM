@@ -204,6 +204,36 @@ def get_database_url() -> str:
     )
 
 
+async def _run_schema_migrations(conn) -> None:
+    """Idempotently add new columns to existing tables for PostgreSQL and SQLite."""
+    migrations = [
+        ("music_tracks", "cue_in_ms", "INTEGER DEFAULT 0"),
+        ("music_tracks", "intro_ms", "INTEGER DEFAULT 0"),
+        ("music_tracks", "mix_out_ms", "INTEGER DEFAULT -1"),
+        ("music_tracks", "cue_out_ms", "INTEGER DEFAULT -1"),
+        ("music_tracks", "weight", "INTEGER DEFAULT 100"),
+    ]
+    is_pg = conn.dialect.name == "postgresql"
+    for table, col, col_type in migrations:
+        if is_pg:
+            await conn.execute(
+                text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {col_type}")
+            )
+        else:
+            res = await conn.execute(text(f"PRAGMA table_info({table})"))
+            existing_cols = {row[1] for row in res.fetchall()}
+            if col not in existing_cols:
+                await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}"))
+
+    # Ensure composite index for Auto-DJ separation queries exists on upgraded DBs
+    await conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS idx_playback_logs_separation "
+            "ON playback_logs (played_at DESC, artist, title)"
+        )
+    )
+
+
 async def init_db() -> None:
     """Initialize the database engine and create all tables."""
     global _engine, _async_session_maker
@@ -225,11 +255,12 @@ async def init_db() -> None:
         expire_on_commit=False,
     )
 
-    # Create all tables
+    # Create all tables and apply idempotent column migrations
     async with _engine.begin() as conn:
         import app.models  # noqa: F401 - ensure all models are imported for create_all
         logger.info("Starting Base.metadata.create_all")
         await conn.run_sync(Base.metadata.create_all)
+        await _run_schema_migrations(conn)
         logger.info("Finished Base.metadata.create_all")
 
     logger.info("Database tables created/verified successfully")
@@ -349,7 +380,8 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
     async with _async_session_maker() as session:
         try:
             yield session
-            await session.commit()
+            if session.new or session.dirty or session.deleted:
+                await session.commit()
         except Exception:
             await session.rollback()
             raise

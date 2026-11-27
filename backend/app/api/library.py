@@ -5,10 +5,13 @@ Provides CRUD operations for music tracks, search, scanning,
 and library statistics - inspired by ALOM Music Library.
 """
 
+import asyncio
 import logging
+from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +44,71 @@ router = APIRouter(
 
 
 # ─── Track CRUD ────────────────────────────────────────────────────────
+
+class BatchUpdateRequest(BaseModel):
+    track_ids: List[str]
+    category: Optional[str] = None
+    genre: Optional[str] = None
+    disabled: Optional[bool] = None
+    weight: Optional[int] = None
+
+
+class BatchAnalyzeRequest(BaseModel):
+    track_ids: List[str]
+    threshold_db: float = -45.0
+
+
+@router.post("/batch-update")
+async def batch_update_tracks(
+    payload: BatchUpdateRequest,
+    db: AsyncSession = Depends(get_session),
+):
+    """Bulk update category, genre, disabled, or weight for multiple tracks."""
+    from sqlalchemy import select
+    if not payload.track_ids:
+        return {"updated": 0}
+    res = await db.execute(select(MusicTrack).where(MusicTrack.id.in_(payload.track_ids)))
+    tracks = res.scalars().all()
+    for t in tracks:
+        if payload.category is not None:
+            t.category = payload.category
+        if payload.genre is not None:
+            t.genre = payload.genre
+        if payload.disabled is not None:
+            t.disabled = payload.disabled
+        if payload.weight is not None:
+            t.weight = payload.weight
+    await db.commit()
+    return {"updated": len(tracks)}
+
+
+@router.post("/batch-analyze")
+async def batch_analyze_tracks(
+    payload: BatchAnalyzeRequest,
+    db: AsyncSession = Depends(get_session),
+):
+    """Run Auto-Trim cue point detection across a batch of tracks off the event loop."""
+    from sqlalchemy import select
+    from app.services.library_scanner import detect_cue_points
+
+    if not payload.track_ids:
+        return {"analyzed": 0}
+
+    res = await db.execute(select(MusicTrack).where(MusicTrack.id.in_(payload.track_ids)))
+    tracks = res.scalars().all()
+    analyzed = 0
+    for t in tracks:
+        if Path(t.filepath).is_file():
+            cue_in_ms, cue_out_ms = await asyncio.to_thread(
+                detect_cue_points, t.filepath, payload.threshold_db
+            )
+            t.cue_in_ms = cue_in_ms
+            t.cue_out_ms = cue_out_ms
+            t.silence_trimmed = True
+            analyzed += 1
+    await db.commit()
+    return {"analyzed": analyzed}
+
 
 @router.get("/tracks", response_model=MusicTrackListResponse)
 async def list_tracks(
@@ -128,6 +196,49 @@ async def delete_track(track_id: str, db: AsyncSession = Depends(get_session)):
         raise HTTPException(status_code=404, detail="Track not found")
     await db.delete(track)
     await db.commit()
+
+
+@router.get("/tracks/{track_id}/pfl")
+async def stream_pfl_audio(track_id: str, db: AsyncSession = Depends(get_session)):
+    """Stream local track audio for browser Pre-Fade Listen (PFL) without going on-air."""
+    scanner = LibraryScanner(db)
+    track = await scanner.get_track_by_id(track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Track not found")
+
+    filepath = Path(track.filepath).resolve()
+    if not filepath.is_file():
+        raise HTTPException(status_code=404, detail="Audio file not found on disk")
+
+    return FileResponse(str(filepath), filename=filepath.name)
+
+
+@router.post("/tracks/{track_id}/auto-trim", response_model=MusicTrackResponse)
+async def auto_trim_track(
+    track_id: str,
+    threshold_db: float = Query(-45.0, ge=-80.0, le=-10.0),
+    db: AsyncSession = Depends(get_session),
+):
+    """Detect cue_in_ms and cue_out_ms (silence trim) for a track off the event loop."""
+    from app.services.library_scanner import detect_cue_points
+
+    scanner = LibraryScanner(db)
+    track = await scanner.get_track_by_id(track_id)
+    if not track:
+        raise HTTPException(status_code=404, detail="Track not found")
+
+    if not Path(track.filepath).is_file():
+        raise HTTPException(status_code=404, detail="Audio file not found on disk")
+
+    cue_in_ms, cue_out_ms = await asyncio.to_thread(
+        detect_cue_points, track.filepath, threshold_db
+    )
+    track.cue_in_ms = cue_in_ms
+    track.cue_out_ms = cue_out_ms
+    track.silence_trimmed = True
+    await db.commit()
+    await db.refresh(track)
+    return MusicTrackResponse.model_validate(track)
 
 
 # ─── Library Scanning ──────────────────────────────────────────────────

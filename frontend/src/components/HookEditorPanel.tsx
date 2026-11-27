@@ -35,6 +35,10 @@ interface MusicTrack {
   date_modified: string;
   hook_in?: number | null;
   hook_out?: number | null;
+  cue_in_ms?: number;
+  intro_ms?: number;
+  mix_out_ms?: number;
+  cue_out_ms?: number;
 }
 
 interface WaveformData {
@@ -81,10 +85,34 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
   const [hookOut, setHookOut] = useState<string>(
     track.hook_out != null ? String(track.hook_out) : ''
   );
+  const [cueInSec, setCueInSec] = useState<string>(
+    track.cue_in_ms && track.cue_in_ms > 0 ? (track.cue_in_ms / 1000).toFixed(2) : '0'
+  );
+  const [introSec, setIntroSec] = useState<string>(
+    track.intro_ms && track.intro_ms > 0 ? (track.intro_ms / 1000).toFixed(2) : '0'
+  );
+  const [mixOutSec, setMixOutSec] = useState<string>(
+    track.mix_out_ms != null && track.mix_out_ms >= 0 ? (track.mix_out_ms / 1000).toFixed(2) : ''
+  );
+  const [cueOutSec, setCueOutSec] = useState<string>(
+    track.cue_out_ms != null && track.cue_out_ms >= 0 ? (track.cue_out_ms / 1000).toFixed(2) : ''
+  );
   const [saving, setSaving] = useState(false);
+  const [autoTrimming, setAutoTrimming] = useState(false);
+  const [pflPlaying, setPflPlaying] = useState(false);
+  const [pflAudio, setPflAudio] = useState<HTMLAudioElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [waveform, setWaveform] = useState<WaveformData | null>(null);
   const [loadingWaveform, setLoadingWaveform] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (pflAudio) {
+        pflAudio.pause();
+        if (pflAudio.src.startsWith('blob:')) URL.revokeObjectURL(pflAudio.src);
+      }
+    };
+  }, [pflAudio]);
 
   // ─── Validation ────────────────────────────────────────────────────
 
@@ -160,6 +188,11 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
         payload.hook_out = hookOutNum;
       }
 
+      payload.cue_in_ms = cueInSec !== '' ? Math.max(0, Math.round(parseFloat(cueInSec) * 1000)) : 0;
+      payload.intro_ms = introSec !== '' ? Math.max(0, Math.round(parseFloat(introSec) * 1000)) : 0;
+      payload.mix_out_ms = mixOutSec !== '' ? Math.max(0, Math.round(parseFloat(mixOutSec) * 1000)) : -1;
+      payload.cue_out_ms = cueOutSec !== '' ? Math.max(0, Math.round(parseFloat(cueOutSec) * 1000)) : -1;
+
       const res = await fetch(`${API_BASE}/api/library/tracks/${track.id}`, {
         method: 'PUT',
         headers: {
@@ -188,6 +221,54 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
   const handleReset = () => {
     setHookIn('');
     setHookOut('');
+    setCueInSec('0');
+    setIntroSec('0');
+    setMixOutSec('');
+    setCueOutSec('');
+  };
+
+  const handleAutoTrim = async () => {
+    setAutoTrimming(true);
+    setError(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/library/tracks/${track.id}/auto-trim`, {
+        method: 'POST',
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const updated = await res.json();
+      setCueInSec(((updated.cue_in_ms || 0) / 1000).toFixed(2));
+      if (updated.cue_out_ms >= 0) {
+        setCueOutSec((updated.cue_out_ms / 1000).toFixed(2));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Auto-trim failed');
+    } finally {
+      setAutoTrimming(false);
+    }
+  };
+
+  const handleTogglePfl = async () => {
+    if (pflPlaying && pflAudio) {
+      pflAudio.pause();
+      setPflPlaying(false);
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/api/library/tracks/${track.id}/pfl`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      if (cueInSec && parseFloat(cueInSec) > 0) {
+        audio.currentTime = parseFloat(cueInSec);
+      }
+      audio.onended = () => setPflPlaying(false);
+      await audio.play();
+      setPflAudio(audio);
+      setPflPlaying(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'PFL playback failed');
+    }
   };
 
   // ─── Waveform preview helpers ──────────────────────────────────────
@@ -374,6 +455,88 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
                 Posición: {formatDuration(hookOutNum)} / {formatDurationFull(track.duration)}
               </p>
             )}
+          </div>
+
+          {/* Cue Points (Cue In, Intro, Mix Out, Cue Out) */}
+          <div className="pt-2 border-t border-studio-border/60">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-studio-text-dim">
+                Cue Points (segundos)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleTogglePfl}
+                  className={`text-[11px] px-2.5 py-1 rounded border transition-colors ${
+                    pflPlaying
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                      : 'bg-studio-surface-2 text-studio-text hover:text-white border-studio-border'
+                  }`}
+                >
+                  {pflPlaying ? '⏹ Detener PFL' : '🎧 PFL'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAutoTrim}
+                  disabled={autoTrimming}
+                  className="text-[11px] px-2.5 py-1 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 disabled:opacity-50"
+                >
+                  {autoTrimming ? 'Analizando...' : '✂️ Auto-Trim'}
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] text-studio-text-dim mb-1">Cue In (s)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  max={track.duration}
+                  value={cueInSec}
+                  onChange={(e) => setCueInSec(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs rounded bg-studio-bg border border-studio-border text-studio-text"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-studio-text-dim mb-1">Intro (s)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  max={track.duration}
+                  value={introSec}
+                  onChange={(e) => setIntroSec(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs rounded bg-studio-bg border border-studio-border text-studio-text"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-studio-text-dim mb-1">Mix Out (s)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  max={track.duration}
+                  value={mixOutSec}
+                  onChange={(e) => setMixOutSec(e.target.value)}
+                  placeholder="Opcional"
+                  className="w-full px-2.5 py-1.5 text-xs rounded bg-studio-bg border border-studio-border text-studio-text"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-studio-text-dim mb-1">Cue Out (s)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  max={track.duration}
+                  value={cueOutSec}
+                  onChange={(e) => setCueOutSec(e.target.value)}
+                  placeholder="Opcional"
+                  className="w-full px-2.5 py-1.5 text-xs rounded bg-studio-bg border border-studio-border text-studio-text"
+                />
+              </div>
+            </div>
           </div>
 
           {/* Validation error */}

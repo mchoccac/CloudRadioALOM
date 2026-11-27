@@ -36,6 +36,10 @@ interface MusicTrack {
   date_modified: string;
   hook_in?: number | null;
   hook_out?: number | null;
+  cue_in_ms?: number;
+  intro_ms?: number;
+  mix_out_ms?: number;
+  cue_out_ms?: number;
 }
 
 interface TrackListResponse {
@@ -159,6 +163,37 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
   // ─── Hook Editor state ──────────────────────────────────────────────
 
   const [editingHookTrack, setEditingHookTrack] = useState<MusicTrack | null>(null);
+  const [pflTrackId, setPflTrackId] = useState<string | null>(null);
+  const [pflAudio, setPflAudio] = useState<HTMLAudioElement | null>(null);
+
+  const handleTogglePfl = async (e: React.MouseEvent, track: MusicTrack) => {
+    e.stopPropagation();
+    if (pflAudio) {
+      pflAudio.pause();
+      if (pflAudio.src.startsWith('blob:')) URL.revokeObjectURL(pflAudio.src);
+      setPflAudio(null);
+      if (pflTrackId === track.id) {
+        setPflTrackId(null);
+        return;
+      }
+    }
+    try {
+      const res = await fetch(`${API_BASE}/api/library/tracks/${track.id}/pfl`);
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      if (track.cue_in_ms && track.cue_in_ms > 0) {
+        audio.currentTime = track.cue_in_ms / 1000;
+      }
+      audio.onended = () => setPflTrackId(null);
+      await audio.play();
+      setPflAudio(audio);
+      setPflTrackId(track.id);
+    } catch {
+      setPflTrackId(null);
+    }
+  };
 
   const handleHookSaved = useCallback(() => {
     // Refresh the current page to reflect updated hook_in/hook_out
@@ -368,13 +403,28 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
             ⊕ Add All Results ({tracks.length})
           </button>
           {selectedIds.size > 0 && (
-            <button
-              onClick={handleAddSelected}
-              className="text-xs px-2.5 py-1 rounded bg-studio-accent text-white hover:bg-studio-accent-hover transition-colors"
-              title="Add selected tracks to playlist"
-            >
-              ✓ Add Selected ({selectedIds.size})
-            </button>
+            <>
+              <button
+                onClick={handleAddSelected}
+                className="text-xs px-2.5 py-1 rounded bg-studio-accent text-white hover:bg-studio-accent-hover transition-colors"
+                title="Add selected tracks to playlist"
+              >
+                ✓ Add Selected ({selectedIds.size})
+              </button>
+              <button
+                onClick={async () => {
+                  await fetch(`${API_BASE}/api/library/batch-analyze`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ track_ids: Array.from(selectedIds) }),
+                  });
+                }}
+                className="text-xs px-2.5 py-1 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/30 transition-colors"
+                title="Run Auto-Trim on selected tracks"
+              >
+                ✂️ Batch Auto-Trim
+              </button>
+            </>
           )}
           {selectedIds.size > 0 && (
             <button
@@ -486,6 +536,19 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
                 <div className="w-14 shrink-0 text-right text-xs text-studio-text-dim font-mono">
                   {formatDuration(track.duration)}
                 </div>
+
+                {/* PFL Pre-Listen Button */}
+                <button
+                  onClick={(e) => handleTogglePfl(e, track)}
+                  className={`w-7 shrink-0 flex items-center justify-center transition-all ${
+                    pflTrackId === track.id
+                      ? 'opacity-100 text-amber-400'
+                      : 'opacity-0 group-hover:opacity-100 text-studio-text-dim hover:text-amber-400'
+                  }`}
+                  title="Pre-escucha local (PFL)"
+                >
+                  {pflTrackId === track.id ? '⏹' : '🎧'}
+                </button>
 
                 {/* Hook Editor Button */}
                 <button

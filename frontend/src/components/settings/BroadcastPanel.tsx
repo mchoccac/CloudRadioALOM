@@ -18,9 +18,22 @@ export default function BroadcastPanel() {
   const [showPassword, setShowPassword] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState({ type: '', text: '' });
+  const [webhookEnabled, setWebhookEnabled] = useState(false);
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [webhookFormat, setWebhookFormat] = useState('json');
 
   useEffect(() => {
     loadSettings();
+    fetch(`${API_BASE}/api/metadata/webhooks`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) {
+          setWebhookEnabled(Boolean(d.enabled));
+          setWebhookUrl(d.url || '');
+          setWebhookFormat(d.format || 'json');
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const loadSettings = async () => {
@@ -304,6 +317,53 @@ export default function BroadcastPanel() {
           </div>
         </div>
         
+        {/* External Metadata Webhooks */}
+        <div className="bg-black/30 p-4 rounded-lg border border-white/10 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="font-bold text-sm text-white">External Metadata Webhooks</h4>
+            <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={webhookEnabled}
+                onChange={(e) => setWebhookEnabled(e.target.checked)}
+                className="accent-studio-accent"
+              />
+              Enabled
+            </label>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <input
+              type="url"
+              placeholder="https://example.com/now-playing"
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.target.value)}
+              className="col-span-2 bg-black/40 border border-white/10 rounded-lg px-2.5 py-2 text-xs text-white"
+            />
+            <select
+              value={webhookFormat}
+              onChange={(e) => setWebhookFormat(e.target.value)}
+              className="bg-black/40 border border-white/10 rounded-lg px-2.5 py-2 text-xs text-white"
+            >
+              <option value="json">JSON</option>
+              <option value="xml">XML</option>
+              <option value="txt">TXT</option>
+            </select>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              await fetch(`${API_BASE}/api/metadata/webhooks`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: webhookEnabled, url: webhookUrl, format: webhookFormat }),
+              });
+            }}
+            className="px-3 py-1.5 text-xs rounded bg-studio-accent text-white hover:bg-studio-accent/80"
+          >
+            Save Webhook
+          </button>
+        </div>
+
         <div className="bg-black/20 p-4 rounded-lg border border-studio-accent/20 flex gap-4">
           <div className="bg-studio-accent/20 p-3 rounded-full h-fit">
             <Radio className="text-studio-accent" size={24} />

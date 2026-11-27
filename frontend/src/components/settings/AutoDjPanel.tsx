@@ -18,6 +18,30 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
   // Local state for editing settings
   const [clockStr, setClockStr] = useState('A, B, C');
   const [minQueue, setMinQueue] = useState(3);
+  const [artistSep, setArtistSep] = useState(30);
+  const [titleSep, setTitleSep] = useState(120);
+  const [genreSep, setGenreSep] = useState(15);
+  const [bpmSep, setBpmSep] = useState(0);
+
+  // Hourly Format Clocks state
+  const [clocks, setClocks] = useState<Array<{ id: string; name: string; hour_of_day: number | null; slots: string[]; backtiming_enabled: boolean }>>([]);
+  const [newClockName, setNewClockName] = useState('');
+  const [newClockHour, setNewClockHour] = useState<number>(8);
+  const [newClockSlots, setNewClockSlots] = useState('A, B, A, C');
+
+  const fetchClocks = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/auto-dj/clocks`, {
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setClocks(data.clocks || []);
+      }
+    } catch {
+      // Ignore
+    }
+  }, [accessToken]);
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -27,10 +51,19 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
         headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
       });
       if (!res.ok) throw new Error('Failed to fetch Auto-DJ status');
-      const data: AutoDJStatus = await res.json();
+      const data: AutoDJStatus & {
+        min_artist_separation_min?: number;
+        min_title_separation_min?: number;
+        min_genre_separation_min?: number;
+        min_bpm_separation_min?: number;
+      } = await res.json();
       setStatus(data);
       setClockStr(data.clock.join(', '));
       setMinQueue(data.min_queue_size);
+      if (data.min_artist_separation_min != null) setArtistSep(data.min_artist_separation_min);
+      if (data.min_title_separation_min != null) setTitleSep(data.min_title_separation_min);
+      if (data.min_genre_separation_min != null) setGenreSep(data.min_genre_separation_min);
+      if (data.min_bpm_separation_min != null) setBpmSep(data.min_bpm_separation_min);
     } catch (err: any) {
       setError(err.message || 'Error fetching status');
     } finally {
@@ -40,10 +73,11 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
 
   useEffect(() => {
     fetchStatus();
+    fetchClocks();
     // Poll status every 5 seconds to show queue length and current category changes
     const interval = setInterval(fetchStatus, 5000);
     return () => clearInterval(interval);
-  }, [fetchStatus]);
+  }, [fetchStatus, fetchClocks]);
 
   const handleToggle = async () => {
     try {
@@ -92,6 +126,10 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
           enabled: status?.enabled ?? false,
           clock: clockArray,
           min_queue_size: minQueue,
+          min_artist_separation_min: artistSep,
+          min_title_separation_min: titleSep,
+          min_genre_separation_min: genreSep,
+          min_bpm_separation_min: bpmSep,
         }),
       });
       
@@ -102,6 +140,38 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleCreateClock = async () => {
+    if (!newClockName.trim()) return;
+    const slots = newClockSlots.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+    if (slots.length === 0) return;
+    const res = await fetch(`${API_BASE}/api/auto-dj/clocks`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+      },
+      body: JSON.stringify({
+        name: newClockName.trim(),
+        hour_of_day: newClockHour,
+        slots,
+        backtiming_enabled: true,
+        enabled: true,
+      }),
+    });
+    if (res.ok) {
+      setNewClockName('');
+      await fetchClocks();
+    }
+  };
+
+  const handleDeleteClock = async (id: string) => {
+    await fetch(`${API_BASE}/api/auto-dj/clocks/${id}`, {
+      method: 'DELETE',
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+    });
+    await fetchClocks();
   };
 
   if (loading && !status) {
@@ -222,6 +292,53 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
               />
             </div>
             
+            {/* Separation Rules */}
+            <div className="pt-2 border-t border-studio-border/40">
+              <div className="text-xs font-semibold text-white mb-2">Separation Rules (Minutes)</div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-studio-text-dim mb-1">Artist (min)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={artistSep}
+                    onChange={(e) => setArtistSep(parseInt(e.target.value) || 0)}
+                    className="w-full bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2.5 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-studio-text-dim mb-1">Title (min)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={titleSep}
+                    onChange={(e) => setTitleSep(parseInt(e.target.value) || 0)}
+                    className="w-full bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2.5 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-studio-text-dim mb-1">Genre (min)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={genreSep}
+                    onChange={(e) => setGenreSep(parseInt(e.target.value) || 0)}
+                    className="w-full bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2.5 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-studio-text-dim mb-1">BPM (min)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={bpmSep}
+                    onChange={(e) => setBpmSep(parseInt(e.target.value) || 0)}
+                    className="w-full bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2.5 text-xs text-white"
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Save Button */}
             <div className="pt-2">
               <button
@@ -238,6 +355,64 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
               </button>
             </div>
           </div>
+        </div>
+        {/* Hourly Format Clocks Section */}
+        <div className="bg-studio-surface p-5 rounded-lg border border-studio-border space-y-3">
+          <h4 className="text-sm font-semibold text-white flex items-center gap-2 border-b border-studio-border/50 pb-2">
+            <Clock className="w-4 h-4 text-studio-accent" />
+            Hourly Format Clocks
+          </h4>
+          <div className="grid grid-cols-3 gap-2">
+            <input
+              type="text"
+              placeholder="Clock name"
+              value={newClockName}
+              onChange={(e) => setNewClockName(e.target.value)}
+              className="bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2 text-xs text-white"
+            />
+            <input
+              type="number"
+              min="0"
+              max="23"
+              value={newClockHour}
+              onChange={(e) => setNewClockHour(parseInt(e.target.value) || 0)}
+              className="bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2 text-xs text-white"
+              title="Hour of day (0-23)"
+            />
+            <input
+              type="text"
+              value={newClockSlots}
+              onChange={(e) => setNewClockSlots(e.target.value)}
+              className="bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2 text-xs text-white uppercase font-mono"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={handleCreateClock}
+            className="w-full py-1.5 text-xs rounded bg-studio-accent/20 text-studio-accent border border-studio-accent/30 hover:bg-studio-accent/30"
+          >
+            + Add Hourly Clock
+          </button>
+          {clocks.length > 0 && (
+            <div className="space-y-1.5 pt-1">
+              {clocks.map((c) => (
+                <div key={c.id} className="flex items-center justify-between text-xs bg-studio-surface-2 px-3 py-2 rounded">
+                  <div>
+                    <span className="font-semibold text-white">{c.name}</span>
+                    <span className="text-studio-text-dim ml-2">({String(c.hour_of_day ?? 0).padStart(2, '0')}:00)</span>
+                    <span className="font-mono text-studio-accent ml-2">{c.slots.join(', ')}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteClock(c.id)}
+                    className="text-red-400 hover:text-red-300 text-xs"
+                  >
+                    Delete
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

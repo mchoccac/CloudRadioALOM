@@ -20,6 +20,7 @@ const EFFECT_LABELS: Record<string, string> = {
   gain: 'Gain',
   graphic_eq: 'Graphic EQ',
   compressor: 'Compressor',
+  multiband_compressor: 'Multiband Broadcast',
   autoamp: 'AutoAmp',
   gap_killer: 'Gap Killer',
 };
@@ -28,9 +29,17 @@ const EFFECT_ICONS: Record<string, string> = {
   gain: '🔊',
   graphic_eq: '📊',
   compressor: '📉',
+  multiband_compressor: '📻',
   autoamp: '🔄',
   gap_killer: '✂️',
 };
+
+const BROADCAST_FM_PRESETS = [
+  'FM Pop/Hit',
+  'Talk/News',
+  'Warm Classic',
+  'Transparent Broadcast',
+];
 
 export function FxPanel({ onClose }: FxPanelProps) {
   const [effects, setEffects] = useState<EffectParam[]>([]);
@@ -262,6 +271,30 @@ export function FxPanel({ onClose }: FxPanelProps) {
     }
   }, [effects]);
 
+  const applyBroadcastPreset = useCallback(async (presetName: string) => {
+    try {
+      setSaving(true);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+
+      const res = await fetch(`${API_BASE}/api/settings/fx/preset`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ preset: presetName }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setEffects(data.effects || []);
+      setSuccessMsg(`Preset "${presetName}" applied!`);
+      setError(null);
+      setTimeout(() => setSuccessMsg(null), 2000);
+    } catch (e: any) {
+      setError(`Error applying preset: ${e.message}`);
+    } finally {
+      setSaving(false);
+    }
+  }, [accessToken]);
+
   if (loading) {
     return (
       <div className="p-6 text-center text-studio-text-dim">
@@ -301,6 +334,25 @@ export function FxPanel({ onClose }: FxPanelProps) {
         >
           🔄 Reset
         </button>
+      </div>
+
+      {/* Broadcast FM Presets */}
+      <div className="bg-studio-surface-2/40 border border-studio-border/60 rounded-lg p-2.5 space-y-1.5">
+        <div className="text-[11px] font-semibold text-studio-text-dim uppercase tracking-wider">
+          📻 Broadcast FM Presets
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          {BROADCAST_FM_PRESETS.map((presetName) => (
+            <button
+              key={presetName}
+              onClick={() => applyBroadcastPreset(presetName)}
+              disabled={saving}
+              className="px-2.5 py-1.5 text-xs bg-studio-surface hover:bg-studio-accent/20 hover:text-studio-accent border border-studio-border/50 rounded text-left transition-colors disabled:opacity-50"
+            >
+              {presetName}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Effects list */}
@@ -543,6 +595,65 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     step={1}
                     unit="dB"
                     onChange={(v) => updateParam(index, 'threshold_db', v)}
+                  />
+                </div>
+              )}
+
+              {effect.name === 'multiband_compressor' && (
+                <div className="space-y-1.5">
+                  <SliderParam
+                    label="Low Xover"
+                    value={(effect.params.low_crossover_hz as number) ?? 250}
+                    min={80}
+                    max={800}
+                    step={10}
+                    unit="Hz"
+                    onChange={(v) => updateParam(index, 'low_crossover_hz', v)}
+                  />
+                  <SliderParam
+                    label="High Xover"
+                    value={(effect.params.high_crossover_hz as number) ?? 3500}
+                    min={1500}
+                    max={10000}
+                    step={100}
+                    unit="Hz"
+                    onChange={(v) => updateParam(index, 'high_crossover_hz', v)}
+                  />
+                  <SliderParam
+                    label="Low Thresh"
+                    value={(effect.params.low_threshold_db as number) ?? -16}
+                    min={-40}
+                    max={0}
+                    step={1}
+                    unit="dB"
+                    onChange={(v) => updateParam(index, 'low_threshold_db', v)}
+                  />
+                  <SliderParam
+                    label="Mid Thresh"
+                    value={(effect.params.mid_threshold_db as number) ?? -14}
+                    min={-40}
+                    max={0}
+                    step={1}
+                    unit="dB"
+                    onChange={(v) => updateParam(index, 'mid_threshold_db', v)}
+                  />
+                  <SliderParam
+                    label="High Thresh"
+                    value={(effect.params.high_threshold_db as number) ?? -15}
+                    min={-40}
+                    max={0}
+                    step={1}
+                    unit="dB"
+                    onChange={(v) => updateParam(index, 'high_threshold_db', v)}
+                  />
+                  <SliderParam
+                    label="Limiter"
+                    value={(effect.params.limiter_ceiling_db as number) ?? -0.5}
+                    min={-6}
+                    max={0}
+                    step={0.1}
+                    unit="dB"
+                    onChange={(v) => updateParam(index, 'limiter_ceiling_db', v)}
                   />
                 </div>
               )}

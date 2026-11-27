@@ -59,6 +59,7 @@ class MusicTrack(Base):
     bpm: Mapped[float] = mapped_column(Float, default=0.0)
     rating: Mapped[int] = mapped_column(Integer, default=0)
     category: Mapped[str] = mapped_column(String(16), default="A", index=True)
+    weight: Mapped[int] = mapped_column(Integer, default=100)
     
     # ALOM-specific fields
     language: Mapped[str] = mapped_column(String(64), default="")
@@ -90,6 +91,10 @@ class MusicTrack(Base):
     fade_out_ms: Mapped[int] = mapped_column(Integer, default=-1)
     mix_point_ms: Mapped[int] = mapped_column(Integer, default=-1)
     mix_start_ms: Mapped[int] = mapped_column(Integer, default=-1)
+    cue_in_ms: Mapped[int] = mapped_column(Integer, default=0)
+    intro_ms: Mapped[int] = mapped_column(Integer, default=0)
+    mix_out_ms: Mapped[int] = mapped_column(Integer, default=-1)
+    cue_out_ms: Mapped[int] = mapped_column(Integer, default=-1)
     hook_in_ms: Mapped[int] = mapped_column(Integer, default=-1)
     hook_out_ms: Mapped[int] = mapped_column(Integer, default=-1)
     # Teaser hooks (Float seconds, nullable). If None, defaults to first third of duration.
@@ -133,6 +138,20 @@ class MusicTrack(Base):
         Index("idx_music_tracks_last_played", "last_played"),
         Index("idx_music_tracks_playcount", "playcount"),
     )
+
+
+class FormatClock(Base):
+    """Hourly Format Clock definition for Intelligent Auto-DJ."""
+    __tablename__ = "format_clocks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    hour_of_day: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)  # 0-23 or None (default)
+    slots_json: Mapped[str] = mapped_column(Text, default='["A","B","A","C"]')
+    backtiming_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class TrackTag(Base):

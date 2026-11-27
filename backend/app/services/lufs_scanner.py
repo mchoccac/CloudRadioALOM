@@ -184,38 +184,37 @@ class LUFSScanner:
             if total == 0:
                 return {"status": "completed", "total": 0, "analyzed": 0}
 
-            # 2. Process in batches with ProcessPoolExecutor
+            # 2. Process in batches with a single ProcessPoolExecutor per scan
             analyzed = 0
-            for i in range(0, total, BATCH_SIZE):
-                batch = pending[i:i + BATCH_SIZE]
-                filepaths = [t.filepath for t in batch]
+            loop = asyncio.get_running_loop()
+            with ProcessPoolExecutor(max_workers=max_workers) as executor:
+                for i in range(0, total, BATCH_SIZE):
+                    batch = pending[i:i + BATCH_SIZE]
+                    filepaths = [t.filepath for t in batch]
 
-                # Run analysis in parallel using ProcessPoolExecutor
-                loop = asyncio.get_event_loop()
-                with ProcessPoolExecutor(max_workers=max_workers) as executor:
                     lufs_results = await loop.run_in_executor(
-                        None, lambda: list(executor.map(analyze_lufs, filepaths))
+                        None, lambda fp=filepaths: list(executor.map(analyze_lufs, fp))
                     )
 
-                # 3. Bulk update in PostgreSQL
-                session = self.db_session_factory()
-                async with session:
-                    for track, lufs in zip(batch, lufs_results):
-                        if lufs is not None:
-                            await session.execute(
-                                update(MusicTrack)
-                                .where(MusicTrack.id == track.id)
-                                .values(integrated_lufs=lufs)
-                            )
-                    await session.commit()
+                    # 3. Bulk update in PostgreSQL
+                    session = self.db_session_factory()
+                    async with session:
+                        for track, lufs in zip(batch, lufs_results):
+                            if lufs is not None:
+                                await session.execute(
+                                    update(MusicTrack)
+                                    .where(MusicTrack.id == track.id)
+                                    .values(integrated_lufs=lufs)
+                                )
+                        await session.commit()
 
-                batch_analyzed = len([l for l in lufs_results if l is not None])
-                analyzed += batch_analyzed
-                self._analyzed = analyzed
-                logger.info(
-                    f"LUFS progress: {min(i + BATCH_SIZE, total)}/{total} "
-                    f"({batch_analyzed} analyzed in this batch)"
-                )
+                    batch_analyzed = len([l for l in lufs_results if l is not None])
+                    analyzed += batch_analyzed
+                    self._analyzed = analyzed
+                    logger.info(
+                        f"LUFS progress: {min(i + BATCH_SIZE, total)}/{total} "
+                        f"({batch_analyzed} analyzed in this batch)"
+                    )
 
             return {"status": "completed", "total": total, "analyzed": analyzed}
 

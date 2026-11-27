@@ -104,29 +104,33 @@ class RadioScheduler:
                 self._redis_pubsub = None
         return self._redis_pubsub
 
+    def _publish_dtmf_event(self, channel: str, payload_dict: dict):
+        """Publish DTMF registration/unregistration via shared async Redis when loop is active."""
+        payload = json.dumps(payload_dict)
+        try:
+            loop = asyncio.get_running_loop()
+            from app.redis_client import get_redis
+            async_redis = get_redis()
+            if async_redis is not None:
+                loop.create_task(async_redis.publish(channel, payload))
+                return
+        except RuntimeError:
+            pass
+
+        r = self._get_redis()
+        if r is not None:
+            try:
+                r.publish(channel, payload)
+            except Exception as e:
+                logger.error(f"Error publicando {channel}: {e}")
+
     def _publish_dtmf_register(self, event_id: str, sequence: str):
         """Publica un registro de secuencia DTMF en Redis para el DTMFManager."""
-        r = self._get_redis()
-        if r is None:
-            return
-        try:
-            payload = json.dumps({"event_id": event_id, "sequence": sequence})
-            r.publish("dtmf:register", payload)
-            logger.debug(f"Publicado dtmf:register para evento {event_id}: seq={sequence}")
-        except Exception as e:
-            logger.error(f"Error publicando dtmf:register: {e}")
+        self._publish_dtmf_event("dtmf:register", {"event_id": event_id, "sequence": sequence})
 
     def _publish_dtmf_unregister(self, event_id: str):
         """Publica una baja de secuencia DTMF en Redis para el DTMFManager."""
-        r = self._get_redis()
-        if r is None:
-            return
-        try:
-            payload = json.dumps({"event_id": event_id})
-            r.publish("dtmf:unregister", payload)
-            logger.debug(f"Publicado dtmf:unregister para evento {event_id}")
-        except Exception as e:
-            logger.error(f"Error publicando dtmf:unregister: {e}")
+        self._publish_dtmf_event("dtmf:unregister", {"event_id": event_id})
 
     # ─── Event management ───────────────────────────────────────
 
@@ -619,6 +623,55 @@ class RadioScheduler:
             elif event.action == "generate":
                 # Placeholder for playlist generation
                 logger.info(f"Playlist generation requested: {event.filename}")
+
+            elif event.action in ("enable_autodj", "disable_autodj"):
+                from app.redis_client import get_redis
+                async_redis = get_redis()
+                if async_redis:
+                    val = "1" if event.action == "enable_autodj" else "0"
+                    await async_redis.set("auto_dj_enabled", val)
+                    logger.info(f"Scheduler executed {event.action}: auto_dj_enabled={val}")
+
+            elif event.action == "start_relay":
+                if event.filename:
+                    engine.set_relay_url(event.filename)
+                engine.set_relay_mode("GLOBAL_RELAY")
+                logger.info("Scheduler executed start_relay")
+
+            elif event.action == "stop_relay":
+                engine.set_relay_mode("NONE")
+                logger.info("Scheduler executed stop_relay")
+
+            elif event.action == "play_random_category":
+                import random
+                from sqlalchemy import select
+                from app.database import get_session_sync
+                from app.models.models import MusicTrack
+                from app.services.redis_queue import add_to_queue
+
+                cat = (event.command_params or event.filename or "A").strip()
+                async with get_session_sync()() as session:
+                    res = await session.execute(
+                        select(MusicTrack).where(MusicTrack.category == cat, MusicTrack.disabled == False).limit(50)
+                    )
+                    tracks = res.scalars().all()
+                    if tracks:
+                        chosen = random.choice(tracks)
+                        await add_to_queue(chosen.filepath, is_scheduled=True)
+                        logger.info(f"Scheduler play_random_category({cat}): queued {chosen.title}")
+
+            elif event.action == "scan_library":
+                from app.database import get_session_sync
+                from app.services.library_scanner import LibraryScanner
+                from app.config import settings
+
+                async def _bg_scan():
+                    async with get_session_sync()() as session:
+                        scanner = LibraryScanner(session)
+                        await scanner.scan_directory(settings.audio_dir)
+
+                asyncio.create_task(_bg_scan())
+                logger.info("Scheduler triggered scan_library")
 
             else:
                 logger.warning(f"Unknown scheduler action: {event.action}")

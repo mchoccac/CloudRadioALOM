@@ -47,6 +47,54 @@ SUPPORTED_EXTENSIONS = {
 }
 
 
+def detect_cue_points(filepath: str, threshold_db: float = -45.0) -> tuple[int, int]:
+    """
+    Detect leading and trailing silence using PyAV + NumPy.
+    Returns (cue_in_ms, cue_out_ms). cue_out_ms is -1 if detection fails.
+    """
+    import av
+    import numpy as np
+
+    threshold_linear = 10.0 ** (threshold_db / 20.0)
+    cue_in_ms = 0
+    cue_out_ms = -1
+    found_start = False
+    last_active_ms = 0
+    total_samples = 0
+    sample_rate = 44100
+
+    try:
+        with av.open(filepath) as container:
+            audio_streams = [s for s in container.streams if s.type == "audio"]
+            if not audio_streams:
+                return 0, -1
+            stream = audio_streams[0]
+            sample_rate = stream.rate or 44100
+            resampler = av.AudioResampler(format="flt", layout="mono", rate=sample_rate)
+
+            for frame in container.decode(stream):
+                for r_frame in resampler.resample(frame):
+                    arr = r_frame.to_ndarray().reshape(-1)
+                    if arr.size == 0:
+                        continue
+                    active_idx = np.flatnonzero(np.abs(arr) >= threshold_linear)
+                    if active_idx.size > 0:
+                        if not found_start:
+                            first_sample = total_samples + int(active_idx[0])
+                            cue_in_ms = int((first_sample / sample_rate) * 1000)
+                            found_start = True
+                        last_sample = total_samples + int(active_idx[-1])
+                        last_active_ms = int((last_sample / sample_rate) * 1000)
+                    total_samples += arr.size
+
+        if found_start and last_active_ms > cue_in_ms:
+            cue_out_ms = last_active_ms
+        return cue_in_ms, cue_out_ms
+    except Exception as e:
+        logger.debug(f"Auto-trim failed for {filepath}: {e}")
+        return 0, -1
+
+
 class LibraryScanner:
     """
     Scans directories for audio files and manages the music library database.
@@ -154,6 +202,16 @@ class LibraryScanner:
 
         # Extract metadata
         metadata = self._extract_metadata(file_path)
+
+        # Auto-detect cue_in_ms / cue_out_ms (silence trim) off the event loop
+        if not existing or not existing.silence_trimmed:
+            import asyncio
+            cue_in_ms, cue_out_ms = await asyncio.to_thread(
+                detect_cue_points, abs_path
+            )
+            metadata["cue_in_ms"] = cue_in_ms
+            metadata["cue_out_ms"] = cue_out_ms
+            metadata["silence_trimmed"] = True
 
         if existing:
             # Update existing entry

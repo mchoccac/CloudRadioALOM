@@ -84,6 +84,11 @@ class TrackData:
     publisher: str = ""
     file_extension: str = ""
     file_type: str = "Music"
+    # Cue points (milliseconds)
+    cue_in_ms: int = 0
+    intro_ms: int = 0
+    mix_out_ms: int = -1
+    cue_out_ms: int = -1
 
 
 
@@ -873,13 +878,36 @@ class RadioEngine:
             return
         self._audio_streaming = True
 
+        def _status_publisher_loop():
+            """Publish 10Hz status updates to Redis off the critical audio thread."""
+            while self._audio_streaming:
+                try:
+                    status_json = status_queue.get(timeout=0.5)
+                    if self.redis_sync:
+                        self.redis_sync.publish("radio_status", status_json)
+                except queue_module.Empty:
+                    continue
+                except Exception:
+                    pass
+
+        status_queue: queue_module.Queue = queue_module.Queue(maxsize=1)
+        publisher_thread = threading.Thread(
+            target=_status_publisher_loop,
+            daemon=True,
+            name="status-publisher",
+        )
+        publisher_thread.start()
+
         def _stream_loop():
             logger.info("Audio streaming thread started (PyAV mixer)")
             import time
             next_chunk_time = time.perf_counter()
-            
+            self._underrun_count = 0
+            self._last_chunk_ms = 0.0
+
             while self._audio_streaming:
                 try:
+                    chunk_start = time.perf_counter()
                     # Get PCM chunk from music player
                     music_chunk = self._get_music_chunk()
 
@@ -945,19 +973,26 @@ class RadioEngine:
                     # Broadcast to all clients (Raw PCM)
                     self._broadcast_audio(mixed.tobytes())
 
-                    # Publish status to Redis Pub/Sub at ~10Hz
-                    # The sleep logic above ensures this loop runs roughly every ~23ms (chunk duration)
-                    # To hit ~10Hz, we can just publish every 4 chunks (4 * 23ms = 92ms)
+                    # Publish status to Redis Pub/Sub at ~10Hz off-thread (drop-oldest if busy)
                     if getattr(self, '_publish_counter', 0) >= 4:
                         self._publish_counter = 0
                         if self.redis_sync:
                             try:
                                 status_json = self.get_status().model_dump_json()
-                                self.redis_sync.publish("radio_status", status_json)
-                            except Exception as e:
+                                if status_queue.full():
+                                    try:
+                                        status_queue.get_nowait()
+                                    except queue_module.Empty:
+                                        pass
+                                status_queue.put_nowait(status_json)
+                            except Exception:
                                 pass
                     else:
                         self._publish_counter = getattr(self, '_publish_counter', 0) + 1
+
+                    self._last_chunk_ms = (time.perf_counter() - chunk_start) * 1000.0
+                    if sleep_time < -CHUNK_DURATION:
+                        self._underrun_count += 1
 
                 except Exception as e:
                     logger.error(f"Audio stream error: {e}")
@@ -1668,7 +1703,8 @@ class RadioEngine:
                 self._broadcast_status()
             return
 
-        self._music_player = PyAVPlayer(filepath, volume=self._volume)
+        cue_in_sec = (track.cue_in_ms / 1000.0) if getattr(track, "cue_in_ms", 0) > 0 else 0.0
+        self._music_player = PyAVPlayer(filepath, volume=self._volume, seek_position=cue_in_sec)
         self._music_player.start()
 
         # Check if player started successfully
@@ -2119,9 +2155,14 @@ class RadioEngine:
                                     # Still waiting for VT to trigger, do not trigger normal crossfade yet.
                                     pass
                                 else:
-                                    # Trigger crossfade by mix_point regardless of voice_track_id.
+                                    # Trigger crossfade by track mix_out_ms / cue_out_ms or global mix_point
                                     mix_point_sec = self._cf_mix_point_ms / 1000.0
-                                    trigger_position = duration - mix_point_sec
+                                    if getattr(current_track, "mix_out_ms", -1) > 0:
+                                        trigger_position = current_track.mix_out_ms / 1000.0
+                                    elif getattr(current_track, "cue_out_ms", -1) > 0:
+                                        trigger_position = max(0.0, (current_track.cue_out_ms / 1000.0) - mix_point_sec)
+                                    else:
+                                        trigger_position = duration - mix_point_sec
 
                                     if position >= trigger_position:
                                         logger.info(
@@ -2265,7 +2306,8 @@ class RadioEngine:
                 self.next()
                 return
 
-            self._next_player = PyAVPlayer(filepath, volume=self._volume)
+            next_cue_in = (next_track.cue_in_ms / 1000.0) if getattr(next_track, "cue_in_ms", 0) > 0 else 0.0
+            self._next_player = PyAVPlayer(filepath, volume=self._volume, seek_position=next_cue_in)
             self._next_player.start()
 
     def _finalize_crossfade(self):

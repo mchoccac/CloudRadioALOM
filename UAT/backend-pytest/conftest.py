@@ -43,7 +43,7 @@ _fake_redis: Optional["fakeredis.aioredis.FakeRedis"] = None
 def _get_fake_redis():
     global _fake_redis
     if _fake_redis is None:
-        _fake_redis = fakeredis.aioredis.FakeRedis()
+        _fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     return _fake_redis
 
 async def _async_init_redis(): pass

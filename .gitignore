@@ -46,6 +46,8 @@ UAT/playwright-e2e/test-results/
 blob-report/
 playwright/.cache/
 UAT/backend-pytest/test.db
+UAT/backend-pytest/test_audio/
+UAT/backend-pytest/test_archive/
 
 # OS & Editor files
 .DS_Store

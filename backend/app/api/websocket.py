@@ -48,22 +48,27 @@ class ConnectionManager:
                 self._broadcast_task = None
 
     async def broadcast(self, status: TrackStatus):
-        """Send status to all connected clients."""
+        """Send status to all connected clients concurrently with per-client timeout."""
         if not self._connections:
             return
+        await self._broadcast_payload(status.model_dump_json())
 
-        message = status.model_dump_json()
-        dead_connections = set()
+    async def _broadcast_payload(self, payload: str):
+        """Send a serialized JSON payload to all connected WebSocket clients."""
+        conns = list(self._connections)
+        if not conns:
+            return
 
-        for ws in self._connections:
-            try:
-                await ws.send_text(message)
-            except Exception:
-                dead_connections.add(ws)
+        async def _send_one(ws: WebSocket):
+            await asyncio.wait_for(ws.send_text(payload), timeout=1.0)
 
-        # Clean up dead connections
-        for ws in dead_connections:
-            self._connections.discard(ws)
+        results = await asyncio.gather(
+            *(_send_one(ws) for ws in conns),
+            return_exceptions=True,
+        )
+        for ws, res in zip(conns, results):
+            if isinstance(res, Exception):
+                self._connections.discard(ws)
 
     async def _broadcast_loop(self):
         """Listen to Redis Pub/Sub and broadcast engine status at 10Hz."""
@@ -83,19 +88,8 @@ class ConnectionManager:
                 if not self._running:
                     break
                 if message["type"] == "message":
-                    payload = message["data"]
-                    if not self._connections:
-                        continue
-                        
-                    dead_connections = set()
-                    for ws in self._connections:
-                        try:
-                            await ws.send_text(payload)
-                        except Exception:
-                            dead_connections.add(ws)
-
-                    for ws in dead_connections:
-                        self._connections.discard(ws)
+                    if self._connections:
+                        await self._broadcast_payload(message["data"])
         except asyncio.CancelledError:
             pass
         except Exception as e:
@@ -127,9 +121,9 @@ async def websocket_endpoint(websocket: WebSocket, token: str | None = None):
     current_user = None
     try:
         from app.auth.deps import validate_ws_token
-        async for session in get_session():
+        from app.database import get_session_sync
+        async with get_session_sync()() as session:
             current_user = await validate_ws_token(token, session)
-            break
     except Exception as e:
         logger.error(f"WebSocket auth error: {e}")
 
@@ -158,9 +152,10 @@ async def websocket_endpoint(websocket: WebSocket, token: str | None = None):
 async def _persist_queue(engine):
     """Save queue to database (async helper)."""
     try:
-        async for session in get_session():
+        from app.database import get_session_sync
+        async with get_session_sync()() as session:
             await save_queue_to_db(session, engine)
-            break
+            await session.commit()
     except Exception as e:
         logger.warning(f"Could not persist queue: {e}")
 
@@ -434,29 +429,43 @@ async def audio_websocket_endpoint(websocket: WebSocket):
     # This is critical: send_pcm runs from a non-asyncio thread (audio streaming thread),
     # so it needs the correct loop to schedule coroutines.
     loop = asyncio.get_running_loop()
+    send_queue: asyncio.Queue = asyncio.Queue(maxsize=24)
+
+    def _enqueue_from_thread(item):
+        if send_queue.full():
+            try:
+                send_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            send_queue.put_nowait(item)
+        except asyncio.QueueFull:
+            pass
 
     def send_pcm(data: bytes, is_cmd: bool = False):
-        """Callback to send PCM data or JSON commands to this specific WebSocket client."""
+        """Non-blocking callback to enqueue PCM data or JSON commands for this client."""
         try:
             if websocket.client_state.name == "CONNECTED":
-                # Check if this is a JSON command or binary PCM
-                if is_cmd:
-                    # JSON command - send as text
-                    asyncio.run_coroutine_threadsafe(
-                        websocket.send_text(data.decode('utf-8')), loop
-                    )
-                else:
-                    # Binary PCM data
-                    asyncio.run_coroutine_threadsafe(
-                        websocket.send_bytes(data), loop
-                    )
+                loop.call_soon_threadsafe(_enqueue_from_thread, (is_cmd, data))
         except Exception as e:
-            logger.warning(f"Audio WebSocket send error: {e}")
-            # Don't remove callback on transient errors - let the finally block handle it
+            logger.warning(f"Audio WebSocket enqueue error: {e}")
+
+    async def _sender_loop():
+        try:
+            while True:
+                is_cmd, data = await send_queue.get()
+                if is_cmd:
+                    await asyncio.wait_for(websocket.send_text(data.decode("utf-8")), timeout=2.0)
+                else:
+                    await asyncio.wait_for(websocket.send_bytes(data), timeout=2.0)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.debug(f"Audio WebSocket sender stopped: {e}")
 
     # Register this client's callback
     engine.on_audio_data(send_pcm)
-
+    sender_task = asyncio.create_task(_sender_loop())
 
     try:
         # Send audio format info as first message (JSON)
@@ -469,7 +478,6 @@ async def audio_websocket_endpoint(websocket: WebSocket):
         })
 
         # Keep connection alive - listen for any incoming messages
-        # (client may send pings or disconnect)
         while True:
             try:
                 data = await websocket.receive_text()
@@ -483,6 +491,11 @@ async def audio_websocket_endpoint(websocket: WebSocket):
     except Exception as e:
         logger.error(f"Audio WebSocket error: {e}")
     finally:
+        sender_task.cancel()
+        try:
+            await sender_task
+        except asyncio.CancelledError:
+            pass
         # Remove this client's callback
         engine.remove_audio_callback(send_pcm)
         logger.info("Audio WebSocket cleaned up")

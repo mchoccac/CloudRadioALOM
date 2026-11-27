@@ -120,6 +120,7 @@ async def reset_effect(index: int, session: AsyncSession = Depends(get_session))
             "gain": __import__("app.engine.dsp_processor", fromlist=["GainEffect"]).GainEffect,
             "graphic_eq": __import__("app.engine.dsp_processor", fromlist=["GraphicEqualizerEffect"]).GraphicEqualizerEffect,
             "compressor": __import__("app.engine.dsp_processor", fromlist=["CompressorEffect"]).CompressorEffect,
+            "multiband_compressor": __import__("app.engine.dsp_processor", fromlist=["MultibandCompressorEffect"]).MultibandCompressorEffect,
             "autoamp": __import__("app.engine.dsp_processor", fromlist=["AutoAmpEffect"]).AutoAmpEffect,
             "gap_killer": __import__("app.engine.dsp_processor", fromlist=["GapKillerEffect"]).GapKillerEffect,
         }
@@ -188,3 +189,47 @@ async def reset_fx(session: AsyncSession = Depends(get_session)):
     except Exception as e:
         logger.error(f"Error resetting FX: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/presets")
+async def list_broadcast_presets():
+    """List available FM broadcast multiband presets."""
+    from app.engine.dsp_processor import BROADCAST_PRESETS
+    return {
+        "presets": [
+            {"name": name, "description": cfg["description"]}
+            for name, cfg in BROADCAST_PRESETS.items()
+        ]
+    }
+
+
+@router.post("/preset")
+async def apply_broadcast_preset(
+    body: Dict[str, str],
+    session: AsyncSession = Depends(get_session),
+):
+    """Apply a named FM broadcast preset and persist to DB."""
+    preset_name = body.get("preset", "").strip()
+    if not preset_name:
+        raise HTTPException(status_code=400, detail="preset is required")
+
+    chain = get_dsp_chain()
+    if not chain.apply_preset(preset_name):
+        raise HTTPException(status_code=404, detail=f"Unknown preset: {preset_name}")
+
+    from app.models.models import DSPConfigDB
+    from sqlalchemy import select
+
+    config_data = chain.to_dict()
+    result = await session.execute(select(DSPConfigDB).limit(1))
+    db_config = result.scalar_one_or_none()
+    if db_config:
+        db_config.config_json = json.dumps(config_data)
+        db_config.updated_at = datetime.utcnow()
+    else:
+        db_config = DSPConfigDB(config_json=json.dumps(config_data))
+        session.add(db_config)
+    await session.commit()
+
+    logger.info(f"Applied broadcast preset: {preset_name}")
+    return {"status": "ok", "preset": preset_name, "effects": config_data}

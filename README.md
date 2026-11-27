@@ -24,6 +24,7 @@ Web-based radio automation software inspired by ALOM.
 | **FastAPI** | 0.111 | Async web framework (REST + WebSockets) |
 | **PyAV** | 13.1 | Audio decoding/encoding (FFmpeg bindings) |
 | **NumPy** | 1.26 | Audio mixing, crossfading, DSP |
+| **SciPy** | 1.11+ | Compiled C IIR/SOS filtering (`lfilter`, `sosfilt` LR4 multiband crossover) |
 | **Mutagen** | 1.47 | Metadata reading (ID3, FLAC, OGG, MP4) |
 | **SQLAlchemy** | 2.0 | Async ORM with PostgreSQL |
 | **asyncpg** | 0.29 | Async PostgreSQL driver |
@@ -79,8 +80,9 @@ Web-based radio automation software inspired by ALOM.
 │  │  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────────────┐       │  │
 │  │  │PyAV      │ │NumPy     │ │ DSP FX   │ │Silence & │ │  Mic Mixer      │       │  │
 │  │  │Decoders  │ │Mixer     │ │(EQ,Comp, │ │DTMF Det. │ │  (Browser Mic)  │       │  │
-│  │  │          │ │Crossfade │ │ Limiter) │ │          │ │                 │       │  │
-│  │  └──────────┘ └──────────┘ └──────────┘ └──────────┘ └──────────────────┘       │  │
+│  │  │(Cue In)  │ │Crossfade │ │Multiband │ │          │ │                 │       │  │
+│  │  └──────────┘ └──────────┘ │Limiter)  │ └──────────┘ └──────────────────┘       │  │
+│  │                            └──────────┘                                         │  │
 │  └──────────────────────────────────────────────────────────────────────────────────┘  │
 │       ▲                    ▲                    ▲                    ▲                   │
 │       │ Pub/Sub (10Hz)     │ REST API           │ RPUSH/LPOP         │ dtmf:match        │
@@ -97,12 +99,15 @@ Web-based radio automation software inspired by ALOM.
 │  │                 │  │  • /api/cartwall │  │  • Logs         │  │  │Input       │ │  │
 │  │                 │  │  • /api/scheduler│  │  • Royalty Logs │  │  │(Remote     │ │  │
 │  │                 │  │  • /api/fx       │  │  • RSS Feeds    │  │  │ Stream)    │ │  │
-│  │                 │  │  • /api/auto-dj  │  │                 │  │  └────────────┘ │  │
-│  │                 │  │  • /api/archive  │  │                 │  └─────────────────┘  │
-│  │                 │  │  • /api/reports  │  │                 │                        │
-│  │                 │  │  • /api/rss      │  │                 │                        │
-│  │                 │  └─────────────────┘  │                 │                        │
-│  └─────────────────┘                       └─────────────────┘                        │
+│  │                 │  │  • /api/auto-dj  │  │  • FormatClocks │  │  └────────────┘ │  │
+│  │                 │  │  • /api/ads      │  │  • Ad Campaigns │  └─────────────────┘  │
+│  │                 │  │  • /api/metadata │  │  • Cue Points   │                        │
+│  │                 │  │  • /api/public/* │  └─────────────────┘  ┌──────────────────┐  │
+│  │                 │  │  • /api/archive  │                       │Webhook Dispatcher│  │
+│  │                 │  │  • /api/reports  │                       │(Async HTTPX +    │  │
+│  │                 │  │  • /api/rss      │                       │ Anti-SSRF)       │  │
+│  │                 │  └─────────────────┘                        └──────────────────┘  │
+│  └─────────────────┘                                                                   │
 │                                                                                        │
 │  ┌──────────────────────────────────────────────────────────────────────────────────┐  │
 │  │  RSS Fetcher Worker (asyncio)                                                    │  │
@@ -133,16 +138,16 @@ MP3/FLAC/WAV/OGG File
          │
          ▼
   ┌─────────────┐
-  │  NumPy      │  Crossfading (fade in/out, mix point)
+  │  NumPy      │  Crossfading (fade in/out, cue_in_ms, mix_out_ms, cue_out_ms)
   │  Crossfade  │  Voice Track mixing & Gain (FileType)
   └──────┬──────┘
          │
          ▼
   ┌─────────────┐
-  │  DSP FX     │  • Parametric EQ (low, mid, high)
-  │  Pipeline   │  • Compressor (threshold, ratio, attack, release)
-         │        │  • Limiter (ceiling, release)
-  └──────┬──────┘  • Volume normalization (EBU R128)
+  │  DSP FX     │  • Parametric EQ (10-band biquad)
+  │  Pipeline   │  • Broadband Compressor & 3-Band LR4 Multiband Broadcast (FM Presets)
+         │        │  • Soft Limiter (tanh ceiling) & AutoAmp (EBU R128)
+  └──────┬──────┘
          │
          ▼
   ┌─────────────┐
@@ -619,6 +624,27 @@ On first startup, a default administrator account is created automatically:
 | `/api/auto-dj/teasers` | GET | List all generated teasers (history) |
 | `/api/auto-dj/teasers/{teaser_id}/audio` | GET | Stream or download teaser audio |
 | `/api/auto-dj/teasers/{teaser_id}` | DELETE | Delete a teaser (DB, disk, and queue) |
+| `/api/auto-dj/clocks` | GET / POST | List or create hourly Format Clocks |
+| `/api/auto-dj/clocks/{clock_id}` | PUT / DELETE | Update or delete a Format Clock |
+
+### Ad Scheduler (Commercials)
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/ads/campaigns` | GET / POST | List or create commercial campaigns |
+| `/api/ads/campaigns/{id}` | PUT / DELETE | Update or delete a commercial campaign |
+| `/api/ads/spots` | GET / POST | List or create commercial spots |
+| `/api/ads/slots` | GET / POST | List or create Hour × Minute commercial break slots |
+| `/api/ads/reports/proof-of-performance` | GET | Export client Proof of Performance (`csv`, `json`, `html`) |
+
+### Library (Cue Points, PFL & Batch)
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/library/tracks/{track_id}/pfl` | GET | Authenticated local PFL audio streaming (HTTP `Range`) |
+| `/api/library/tracks/{track_id}/auto-trim` | POST | Detect `cue_in_ms` / `cue_out_ms` silence boundaries |
+| `/api/library/batch-update` | POST | Bulk update category, genre, tags, or disabled flag |
+| `/api/library/batch-analyze` | POST | Batch Auto-Trim analysis across multiple tracks |
 
 ### Settings
 
@@ -665,6 +691,8 @@ On first startup, a default administrator account is created automatically:
 | `/api/settings/fx/effect/{index}/move` | POST | Move an effect to another position |
 | `/api/settings/fx/effect/{index}/reset` | POST | Reset an effect to defaults |
 | `/api/settings/fx/reset` | POST | Reset the entire DSP chain to defaults |
+| `/api/settings/fx/presets` | GET | List FM broadcast multiband presets |
+| `/api/settings/fx/preset` | POST | Apply an FM broadcast preset and persist to DB |
 
 ### Authentication
 
@@ -736,6 +764,15 @@ On first startup, a default administrator account is created automatically:
 | `/api/rss/{id}` | PUT | Update an RSS feed |
 | `/api/rss/{id}` | DELETE | Delete an RSS feed |
 | `/api/rss/{id}/check-now` | POST | Force immediate feed check/download |
+
+### External Metadata Webhooks & Public Widgets
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/metadata/webhooks` | GET / PUT | Get or update webhook config (anti-SSRF validated) |
+| `/api/metadata/webhooks/test` | POST | Send a test Now Playing webhook payload |
+| `/api/public/now-playing` | GET | Public read-only Now Playing metadata widget endpoint |
+| `/api/public/history` | GET | Public read-only recent playback history endpoint |
 
 ### Health
 
@@ -885,6 +922,12 @@ The browser sends binary PCM chunks, and the server mixes them into the main out
 - **DTMF Tone Triggers** (real-time Goertzel DSP detection on remote audio streams)
 - **Automatic Podcast & News Downloads (RSS Fetcher)**
 - **Network Relay** (live external Shoutcast/Icecast retransmission with <0.5s local Auto-DJ fallback and auto-recovery, supporting `GLOBAL_RELAY` and `EVENT_RELAY`)
+- **Cue Points, Auto-Trim & PFL** (`cue_in_ms`, `intro_ms`, `mix_out_ms`, `cue_out_ms` editing on waveform, automatic silence trimming, and local browser PFL pre-listening via HTTP `Range`)
+- **Auto-DJ Pro & Hourly Format Clocks** (strict anti-repetition rules by artist, title, genre, and BPM against `playback_logs`, weighted track selection, and hourly clocks with backtiming)
+- **Commercial Ad Scheduler** (Hour × Minute schedule grid, campaign date validity, competitor **Category Clash** prevention, automatic intro/outro sweepers, and **Proof of Performance** exports)
+- **Advanced Scheduler Commands & Batch Tools** (`enable_autodj`, `disable_autodj`, `start_relay`, `stop_relay`, `play_random_category`, `scan_library`, plus multi-select batch Auto-Trim and metadata updates)
+- **External Metadata Webhooks & Public Widgets** (async anti-SSRF JSON/XML/TXT webhook dispatcher and read-only `/api/public/now-playing` & `/api/public/history` endpoints)
+- **Multiband Broadcast DSP & FM Presets** (3-band Linkwitz-Riley LR4 crossover, per-band compression, soft `tanh` limiter, and `FM Pop/Hit`, `Talk/News`, `Warm Classic`, `Transparent Broadcast` presets)
 
 ---
 
@@ -916,7 +959,13 @@ theradioCC/
 ├── UAT/                          # Consolidated test suites (100% Docker)
 │   ├── README.md                 # Master testing index
 │   ├── backend-pytest/           # Isolated Pytest suite (SQLite + fakeredis)
+│   │   ├── test_cue_pfl.py
+│   │   ├── test_auto_dj_pro.py
+│   │   ├── test_ads.py
+│   │   ├── test_scheduler_commands_batch_webhooks.py
+│   │   └── test_multiband_dsp.py
 │   ├── playwright-e2e/           # Playwright E2E suite (TypeScript + Chromium)
+│   │   └── tests/                # 01-08 core + 09-13 (Cue/PFL, Auto-DJ, Ads, Webhooks, Multiband)
 │   └── legacy-scripts/           # Historical scripts (audio-diagnostics, migrations, patches)
 │
 ├── backend/
@@ -942,16 +991,19 @@ theradioCC/
 │   │   │   └── audio_line_input.py   # PyAV remote stream connection + relay buffer
 │   │   │
 │   │   ├── models/
-│   │   │   ├── models.py         # SQLAlchemy ORM models (including RssFeed, VoiceTrackDB)
+│   │   │   ├── models.py         # SQLAlchemy ORM models (including FormatClock, RssFeed, VoiceTrackDB)
+│   │   │   ├── ads.py            # AdCampaign, AdSpot, AdScheduleSlot ORM models
 │   │   │   ├── royalty_log.py    # Royalty log model
 │   │   │   └── schemas.py        # Pydantic models
 │   │   │
 │   │   ├── services/
 │   │   │   ├── redis_queue.py        # Atomic Redis queue management
 │   │   │   ├── queue_persistence.py  # DB queue persistence
-│   │   │   ├── library_scanner.py    # Library scanning & indexing
+│   │   │   ├── library_scanner.py    # Library scanning, indexing & Auto-Trim
 │   │   │   ├── lufs_scanner.py       # EBU R128 normalization
-│   │   │   ├── playlist_generator.py # Auto-DJ (Format Clock)
+│   │   │   ├── playlist_generator.py # Auto-DJ Pro (Format Clocks & separation rules)
+│   │   │   ├── ad_scheduler.py       # Commercial break builder (Category Clash + sweepers)
+│   │   │   ├── metadata_dispatcher.py # Async HTTP metadata webhook dispatcher
 │   │   │   ├── playlist_service.py   # Playlist CRUD
 │   │   │   ├── teaser_generator.py   # Automatic teaser generator
 │   │   │   ├── rss_fetcher.py        # Async podcast/news downloader worker
@@ -968,7 +1020,9 @@ theradioCC/
 │   │   │   ├── library.py        # Library endpoints
 │   │   │   ├── settings.py       # Settings endpoints
 │   │   │   ├── cartwall.py       # Cart Wall endpoints
-│   │   │   ├── auto_dj.py        # Auto-DJ & Teaser endpoints
+│   │   │   ├── auto_dj.py        # Auto-DJ, Format Clocks & Teaser endpoints
+│   │   │   ├── ads.py            # Commercial Ad Scheduler & Proof of Performance endpoints
+│   │   │   ├── metadata.py       # Metadata webhooks & public widget endpoints
 │   │   │   ├── playlists.py      # Playlist endpoints
 │   │   │   ├── fx.py             # DSP/FX endpoints
 │   │   │   ├── auth.py           # Authentication endpoints
@@ -1022,7 +1076,8 @@ theradioCC/
         │   ├── layout/           # Layout components
         │   │   └── ResizablePanel.tsx
         │   │
-        │   ├── settings/         # 14 Settings panels (Drawer)
+        │   ├── settings/         # 16 Settings panels (Drawer)
+        │   │   ├── AdSchedulerPanel.tsx
         │   │   ├── AutoDjPanel.tsx
         │   │   ├── BroadcastPanel.tsx
         │   │   ├── CrossfadePanel.tsx

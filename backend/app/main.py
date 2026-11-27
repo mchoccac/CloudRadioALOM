@@ -24,11 +24,13 @@ from app.api.reports import router as reports_router
 from app.api.archive import router as archive_router
 from app.api.voicetrack import router as voicetrack_router
 from app.api.rss import router as rss_router
+from app.api.ads import router as ads_router
+from app.api.metadata import router as metadata_router
 from app.api.websocket import websocket_endpoint, mic_websocket_endpoint, audio_websocket_endpoint
 
 from app.scheduler.scheduler import get_scheduler
 from app.redis_client import init_redis, close_redis
-from app.database import get_session, init_db
+from app.database import get_session, get_session_sync, init_db
 
 # Configure logging
 logging.basicConfig(
@@ -74,7 +76,7 @@ async def lifespan(app: FastAPI):
                         queue_len = await redis.llen("radio_queue")
                         if queue_len < min_queue:
                             logger.info(f"Auto-DJ: Queue length ({queue_len}) < min ({min_queue}). Generating tracks...")
-                            async for session in get_session():
+                            async with get_session_sync()() as session:
                                 tracks_needed = min_queue - queue_len
                                 for _ in range(tracks_needed):
                                     track = await generator.get_next_track(session)
@@ -82,7 +84,6 @@ async def lifespan(app: FastAPI):
                                         await add_to_queue(track.filepath if hasattr(track, 'filepath') else f"{track.artist} - {track.title}.mp3") # We need the actual filename
                                 await session.commit()
                                 await generator.save_settings()
-                                break
             except Exception as e:
                 logger.error(f"Auto-DJ Worker error: {e}")
             await asyncio.sleep(2)
@@ -354,6 +355,8 @@ app.include_router(reports_router)
 app.include_router(archive_router)
 app.include_router(voicetrack_router, prefix="/api/voicetrack", tags=["voicetrack"])
 app.include_router(rss_router)
+app.include_router(ads_router)
+app.include_router(metadata_router)
 
 # WebSocket endpoints
 app.add_websocket_route("/ws/status", websocket_endpoint)

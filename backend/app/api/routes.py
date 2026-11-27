@@ -828,7 +828,17 @@ async def get_dsp_config(session: AsyncSession = Depends(get_session)):
     config = result.scalar_one_or_none()
 
     if config:
-        return json.loads(config.config_json)
+        items = json.loads(config.config_json)
+        if not any(i.get("name") == "multiband_compressor" for i in items):
+            from app.engine.dsp_processor import MultibandCompressorEffect
+            mb = MultibandCompressorEffect()
+            items.append({
+                "name": mb.name,
+                "display_name": mb.display_name,
+                "enabled": mb.enabled,
+                "params": mb.get_params(),
+            })
+        return items
 
     # No config in DB yet - return defaults from DSPChain
     dsp_chain = get_dsp_chain()

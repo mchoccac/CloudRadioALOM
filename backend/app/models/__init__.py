@@ -20,3 +20,4 @@ from app.models.models import (
     TimeTempConfig,
 )
 from app.models.royalty_log import RoyaltyLog
+from app.models.ads import AdCampaign, AdSpot, AdScheduleSlot

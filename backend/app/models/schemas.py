@@ -156,6 +156,7 @@ class MusicTrackBase(BaseModel):
     bpm: float = 0.0
     rating: int = 0
     category: str = "A"
+    weight: int = 100
     language: str = ""
     gender: str = ""
     publisher: str = ""
@@ -177,6 +178,10 @@ class MusicTrackBase(BaseModel):
     fade_out_ms: int = -1
     mix_point_ms: int = -1
     mix_start_ms: int = -1
+    cue_in_ms: int = 0
+    intro_ms: int = 0
+    mix_out_ms: int = -1
+    cue_out_ms: int = -1
     hook_in_ms: int = -1
     hook_out_ms: int = -1
     hook_in: Optional[float] = None
@@ -214,6 +219,7 @@ class MusicTrackUpdate(BaseModel):
     bpm: Optional[float] = None
     rating: Optional[int] = None
     category: Optional[str] = None
+    weight: Optional[int] = None
     language: Optional[str] = None
     gender: Optional[str] = None
     publisher: Optional[str] = None
@@ -233,6 +239,10 @@ class MusicTrackUpdate(BaseModel):
     fade_out_ms: Optional[int] = None
     mix_point_ms: Optional[int] = None
     mix_start_ms: Optional[int] = None
+    cue_in_ms: Optional[int] = None
+    intro_ms: Optional[int] = None
+    mix_out_ms: Optional[int] = None
+    cue_out_ms: Optional[int] = None
     hook_in_ms: Optional[int] = None
     hook_out_ms: Optional[int] = None
     hook_in: Optional[float] = None

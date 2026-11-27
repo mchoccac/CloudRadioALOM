@@ -26,6 +26,7 @@ import { LibrarySettingsPanel } from '../components/settings/LibrarySettingsPane
 import { SilenceDetectorPanel } from '../components/settings/SilenceDetectorPanel';
 import { FxPanel } from '../components/settings/FxPanel';
 import AutoDjPanel from '../components/settings/AutoDjPanel';
+import AdSchedulerPanel from '../components/settings/AdSchedulerPanel';
 import BroadcastPanel from '../components/settings/BroadcastPanel';
 import { ReportsAndAuditPanel } from '../components/settings/ReportsAndAuditPanel';
 import { StreamArchivePanel } from '../components/settings/StreamArchivePanel';
@@ -104,7 +105,7 @@ export default function Home() {
 
   // Settings drawer state
   const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false);
-  const [settingsPanel, setSettingsPanel] = useState<'crossfade' | 'microphone' | 'library' | 'silence' | 'fx' | 'waveform' | 'autodj' | 'reports' | 'archive' | 'broadcast' | 'timetemp' | 'rss' | 'relay' | 'troubleshooting'>('crossfade');
+  const [settingsPanel, setSettingsPanel] = useState<'crossfade' | 'microphone' | 'library' | 'silence' | 'fx' | 'waveform' | 'autodj' | 'ads' | 'reports' | 'archive' | 'broadcast' | 'timetemp' | 'rss' | 'relay' | 'troubleshooting'>('crossfade');
 
   // Admin panel drawer state
   const [adminDrawerOpen, setAdminDrawerOpen] = useState(false);
@@ -315,6 +316,14 @@ export default function Home() {
                 icon: '🤖',
                 onClick: () => {
                   setSettingsPanel('autodj');
+                  setSettingsDrawerOpen(true);
+                },
+              },
+              {
+                label: 'Ad Scheduler...',
+                icon: '📢',
+                onClick: () => {
+                  setSettingsPanel('ads');
                   setSettingsDrawerOpen(true);
                 },
               },
@@ -594,7 +603,7 @@ export default function Home() {
       <Drawer
         open={settingsDrawerOpen}
         onClose={() => setSettingsDrawerOpen(false)}
-        title={settingsPanel === 'crossfade' ? 'Crossfade Settings' : settingsPanel === 'microphone' ? 'Microphone Settings' : settingsPanel === 'silence' ? 'Silence Detector' : settingsPanel === 'fx' ? 'FX - DSP Effects' : settingsPanel === 'waveform' ? 'Waveform Display' : settingsPanel === 'autodj' ? 'Intelligent Auto-DJ' : settingsPanel === 'reports' ? 'Reports & Audit' : settingsPanel === 'archive' ? 'Stream Recordings' : settingsPanel === 'relay' ? 'Network Relay' : settingsPanel === 'broadcast' ? 'Icecast Broadcast' : settingsPanel === 'timetemp' ? 'Time & Temperature Announcer' : settingsPanel === 'rss' ? 'RSS Feed Manager' : settingsPanel === 'troubleshooting' ? 'Troubleshooting' : 'Library Settings'}
+        title={settingsPanel === 'crossfade' ? 'Crossfade Settings' : settingsPanel === 'microphone' ? 'Microphone Settings' : settingsPanel === 'silence' ? 'Silence Detector' : settingsPanel === 'fx' ? 'FX - DSP Effects' : settingsPanel === 'waveform' ? 'Waveform Display' : settingsPanel === 'autodj' ? 'Intelligent Auto-DJ' : settingsPanel === 'ads' ? 'Ad Scheduler' : settingsPanel === 'reports' ? 'Reports & Audit' : settingsPanel === 'archive' ? 'Stream Recordings' : settingsPanel === 'relay' ? 'Network Relay' : settingsPanel === 'broadcast' ? 'Icecast Broadcast' : settingsPanel === 'timetemp' ? 'Time & Temperature Announcer' : settingsPanel === 'rss' ? 'RSS Feed Manager' : settingsPanel === 'troubleshooting' ? 'Troubleshooting' : 'Library Settings'}
         width={480}
       >
         {settingsPanel === 'crossfade' && (
@@ -617,6 +626,9 @@ export default function Home() {
         )}
         {settingsPanel === 'autodj' && (
           <AutoDjPanel onClose={() => setSettingsDrawerOpen(false)} />
+        )}
+        {settingsPanel === 'ads' && (
+          <AdSchedulerPanel onClose={() => setSettingsDrawerOpen(false)} />
         )}
         {settingsPanel === 'reports' && (
           <ReportsAndAuditPanel onClose={() => setSettingsDrawerOpen(false)} />

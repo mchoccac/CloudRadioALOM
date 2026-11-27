@@ -11,7 +11,7 @@ from app.auth.deps import get_current_user, require_permission, PERM_MANAGE_SCHE
 from app.redis_client import get_redis
 from app.config import settings
 from app.database import get_session
-from app.models.models import TeaserDB
+from app.models.models import TeaserDB, FormatClock
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +24,20 @@ class AutoDJSettings(BaseModel):
     enabled: bool
     clock: List[str]
     min_queue_size: int
+    min_artist_separation_min: int = 30
+    min_title_separation_min: int = 120
+    min_genre_separation_min: int = 15
+    min_bpm_separation_min: int = 0
+    bpm_tolerance: float = 10.0
+
+
+class FormatClockCreate(BaseModel):
+    name: str
+    hour_of_day: int | None = None
+    slots: List[str] = ["A", "B", "A", "C"]
+    backtiming_enabled: bool = False
+    enabled: bool = True
+
 
 @router.get("/status", response_model=Dict[str, Any])
 async def get_auto_dj_status():
@@ -33,9 +47,13 @@ async def get_auto_dj_status():
         raise HTTPException(status_code=503, detail="Redis not available")
         
     enabled = await redis.get("auto_dj_enabled")
+    if isinstance(enabled, (bytes, bytearray)):
+        enabled = enabled.decode()
     enabled = enabled == "1" if enabled else False
     
     clock = await redis.get("auto_dj_clock")
+    if isinstance(clock, (bytes, bytearray)):
+        clock = clock.decode()
     clock = clock.split(",") if clock else ["A", "B", "A", "C"]
     
     clock_index = await redis.get("auto_dj_clock_index")
@@ -45,6 +63,12 @@ async def get_auto_dj_status():
     min_queue = int(min_queue) if min_queue else 3
     
     queue_len = await redis.llen("radio_queue")
+
+    artist_sep = await redis.get("auto_dj_artist_sep_min")
+    title_sep = await redis.get("auto_dj_title_sep_min")
+    genre_sep = await redis.get("auto_dj_genre_sep_min")
+    bpm_sep = await redis.get("auto_dj_bpm_sep_min")
+    bpm_tol = await redis.get("auto_dj_bpm_tolerance")
     
     return {
         "enabled": enabled,
@@ -52,7 +76,12 @@ async def get_auto_dj_status():
         "current_clock_index": clock_index,
         "current_category": clock[clock_index % max(1, len(clock))] if clock else "A",
         "min_queue_size": min_queue,
-        "current_queue_len": queue_len
+        "current_queue_len": queue_len,
+        "min_artist_separation_min": int(artist_sep) if artist_sep is not None else 30,
+        "min_title_separation_min": int(title_sep) if title_sep is not None else 120,
+        "min_genre_separation_min": int(genre_sep) if genre_sep is not None else 15,
+        "min_bpm_separation_min": int(bpm_sep) if bpm_sep is not None else 0,
+        "bpm_tolerance": float(bpm_tol) if bpm_tol is not None else 10.0,
     }
 
 @router.post("/toggle")
@@ -90,6 +119,11 @@ async def update_auto_dj_settings(
     await redis.set("auto_dj_enabled", "1" if settings.enabled else "0")
     await redis.set("auto_dj_clock", ",".join(settings.clock))
     await redis.set("auto_dj_min_queue", str(settings.min_queue_size))
+    await redis.set("auto_dj_artist_sep_min", str(settings.min_artist_separation_min))
+    await redis.set("auto_dj_title_sep_min", str(settings.min_title_separation_min))
+    await redis.set("auto_dj_genre_sep_min", str(settings.min_genre_separation_min))
+    await redis.set("auto_dj_bpm_sep_min", str(settings.min_bpm_separation_min))
+    await redis.set("auto_dj_bpm_tolerance", str(settings.bpm_tolerance))
     
     # Reset index if out of bounds
     clock_index = await redis.get("auto_dj_clock_index")
@@ -99,6 +133,73 @@ async def update_auto_dj_settings(
     logger.info(f"Auto-DJ settings updated by {user.username}")
     
     return {"status": "ok"}
+
+
+@router.get("/clocks")
+async def list_format_clocks(
+    session: AsyncSession = Depends(get_session),
+    user = Depends(get_current_user),
+):
+    """List all hourly Format Clocks."""
+    res = await session.execute(select(FormatClock).order_by(FormatClock.hour_of_day.asc().nullsfirst()))
+    clocks = res.scalars().all()
+    return {
+        "clocks": [
+            {
+                "id": c.id,
+                "name": c.name,
+                "hour_of_day": c.hour_of_day,
+                "slots": json.loads(c.slots_json) if c.slots_json else [],
+                "backtiming_enabled": c.backtiming_enabled,
+                "enabled": c.enabled,
+            }
+            for c in clocks
+        ]
+    }
+
+
+@router.post("/clocks", status_code=201)
+async def create_format_clock(
+    payload: FormatClockCreate,
+    session: AsyncSession = Depends(get_session),
+    user = Depends(require_permission(PERM_MANAGE_SCHEDULER)),
+):
+    """Create a new Format Clock."""
+    import uuid
+    clock = FormatClock(
+        id=str(uuid.uuid4()),
+        name=payload.name.strip(),
+        hour_of_day=payload.hour_of_day,
+        slots_json=json.dumps([s.strip().upper() for s in payload.slots if s.strip()]),
+        backtiming_enabled=payload.backtiming_enabled,
+        enabled=payload.enabled,
+    )
+    session.add(clock)
+    await session.commit()
+    await session.refresh(clock)
+    return {
+        "id": clock.id,
+        "name": clock.name,
+        "hour_of_day": clock.hour_of_day,
+        "slots": json.loads(clock.slots_json),
+        "backtiming_enabled": clock.backtiming_enabled,
+        "enabled": clock.enabled,
+    }
+
+
+@router.delete("/clocks/{clock_id}")
+async def delete_format_clock(
+    clock_id: str,
+    session: AsyncSession = Depends(get_session),
+    user = Depends(require_permission(PERM_MANAGE_SCHEDULER)),
+):
+    """Delete a Format Clock."""
+    clock = await session.get(FormatClock, clock_id)
+    if not clock:
+        raise HTTPException(status_code=404, detail="Format clock not found")
+    await session.delete(clock)
+    await session.commit()
+    return {"status": "deleted", "id": clock_id}
 
 
 @router.post("/generate-teaser")
