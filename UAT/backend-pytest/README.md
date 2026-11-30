@@ -32,12 +32,6 @@ docker compose --profile tests run --rm uat-tests /uat/test_auth.py -v --tb=shor
 
 ---
 
-## 3. Inventario de Archivos
+## 3. Cobertura e Inventario de Pruebas
 
-| Archivo | Cobertura |
-|---|---|
-| `conftest.py` | Fixtures globales: parchea Redis (`fakeredis`), DB (`sqlite+aiosqlite`) y `_MockEngine` singleton |
-| `test_auth.py` | Login, `/api/auth/me`, refresh token, lock/unlock, status de autenticación |
-| `test_library.py` | Listado, paginación, búsqueda, actualización, borrado y estadísticas de librería |
-| `test_queue.py` | Cola de reproducción: agregar, listar, reordenar, eliminar, limpiar |
-| `test_websocket.py` | Pruebas de `/ws/status` (marcadas con `skip` para ejecución manual con lifespan completo) |
+Ver el inventario completo de cobertura y archivos de prueba en [`UAT/README.md`](../README.md).

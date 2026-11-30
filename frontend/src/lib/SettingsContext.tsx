@@ -18,6 +18,10 @@ interface SettingsContextType {
   setLanguage: (lang: StudioLanguage) => void;
   tourCompleted: boolean;
   setTourCompleted: (done: boolean) => void;
+  mainAudioDeviceId: string;
+  setMainAudioDeviceId: (deviceId: string) => void;
+  pflAudioDeviceId: string;
+  setPflAudioDeviceId: (deviceId: string) => void;
 }
 
 const SettingsContext = createContext<SettingsContextType | undefined>(undefined);
@@ -30,6 +34,8 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = useState<StudioTheme>('dark');
   const [language, setLanguageState] = useState<StudioLanguage>('en');
   const [tourCompleted, setTourCompleted] = useState<boolean>(true);
+  const [mainAudioDeviceId, setMainAudioDeviceIdState] = useState<string>('default');
+  const [pflAudioDeviceId, setPflAudioDeviceIdState] = useState<string>('default');
   const [isLoaded, setIsLoaded] = useState(false);
 
   const applyThemeClass = (t: StudioTheme) => {
@@ -57,6 +63,21 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     try { localStorage.setItem('alom_language', lang); } catch {}
   };
 
+  const setMainAudioDeviceId = (deviceId: string) => {
+    const val = deviceId || 'default';
+    setMainAudioDeviceIdState(val);
+    try {
+      localStorage.setItem('alom_main_audio_device', val);
+      window.dispatchEvent(new CustomEvent('alom-main-sink-changed', { detail: val }));
+    } catch {}
+  };
+
+  const setPflAudioDeviceId = (deviceId: string) => {
+    const val = deviceId || 'default';
+    setPflAudioDeviceIdState(val);
+    try { localStorage.setItem('alom_pfl_audio_device', val); } catch {}
+  };
+
   useEffect(() => {
     try {
       const savedTheme = localStorage.getItem('alom_theme');
@@ -69,6 +90,10 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         setLanguageState(savedLang);
         applyLanguageAttr(savedLang);
       }
+      const savedMainDev = localStorage.getItem('alom_main_audio_device');
+      if (savedMainDev) setMainAudioDeviceIdState(savedMainDev);
+      const savedPflDev = localStorage.getItem('alom_pfl_audio_device');
+      if (savedPflDev) setPflAudioDeviceIdState(savedPflDev);
     } catch {}
 
     fetch(`${API_BASE}/api/settings/ui`)
@@ -127,6 +152,10 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         setLanguage,
         tourCompleted,
         setTourCompleted,
+        mainAudioDeviceId,
+        setMainAudioDeviceId,
+        pflAudioDeviceId,
+        setPflAudioDeviceId,
       }}
     >
       {children}

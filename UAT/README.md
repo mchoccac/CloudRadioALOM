@@ -40,7 +40,7 @@ docker compose up -d --build --wait backend frontend && \
 
 ## Cobertura de Pruebas (`v2.3.0`)
 
-### `backend-pytest/` (`89 passed`, `7 skipped`, `1 xfailed`, `2 xpassed`)
+### `backend-pytest/` (`103 passed`, `7 skipped`, `1 xfailed`, `2 xpassed`)
 - **Core:** `test_auth.py`, `test_library.py`, `test_queue.py`, `test_websocket.py`
 - **Fase 1 (Cue Points, Auto-Trim & PFL):** `test_cue_pfl.py`
 - **Fase 2 (Auto-DJ Pro & Format Clocks):** `test_auto_dj_pro.py`
@@ -52,9 +52,13 @@ docker compose up -d --build --wait backend frontend && \
 - **Telemetría, Backup, Boletines, RDS & TuneIn:** `test_telemetry_backup.py`, `test_bulletins_rds_tunein.py`
 - **UI Preferences (Tema, i18n & Tour):** `test_ui_preferences.py`
 - **RBAC & Capability-Based Security:** `test_rbac_capabilities.py`
-- **RadioBOSS Fork Fase 1–6:** `test_phase1_stability_security.py`, `test_phase2_performance_db.py`, `test_phase3_radioboss_engine.py`, `test_phase5_broadcast_tools.py`, `test_phase6_pro_broadcast.py`
+- **Broadcast & Studio Suite Fase 1–6:** `test_phase1_stability_security.py`, `test_phase2_performance_db.py`, `test_phase3_radioboss_engine.py`, `test_phase5_broadcast_tools.py`, `test_phase6_pro_broadcast.py`
+- **Broadcast Pro Parity — Fase 1 (Multi-Encoder & HLS):** `test_phase7_multi_encoder_hls.py`
+- **Broadcast Pro Parity — Fase 2 (Cabina en Vivo: Auto Intro, Overlay, Mic Bed):** `test_phase8_live_studio.py`
+- **Broadcast Pro Parity — Fase 3 (BPM, Rotación, Smart Playlists y Duplicados):** `test_phase9_library_smart_autodj.py`
+- **Broadcast Pro Parity — Fase 4 (Boletines RSS→TTS, `/embed` y Peticiones):** `test_phase10_bulletins_public_widget.py`
 
-### `playwright-e2e/tests/` (`39/39` pruebas E2E en 26 specs)
+### `playwright-e2e/tests/` (`43/43` pruebas E2E en 30 specs)
 - **Core (`01`–`08`):** `01-auth-and-lock.spec.ts` a `08-security-regression.spec.ts`
 - **Fase 1:** `09-cue-points-and-pfl.spec.ts`
 - **Fase 2:** `10-auto-dj-pro.spec.ts`
@@ -68,4 +72,8 @@ docker compose up -d --build --wait backend frontend && \
 - **Boletines, RDS & TuneIn:** `18-bulletins-rds-tunein.spec.ts`
 - **Tema Oscuro/Claro, i18n EN/ES & Tour Interactivo:** `19-theme-i18n-and-tour.spec.ts`
 - **RBAC, Role Presets & Permisos Granulares:** `20-rbac-permissions.spec.ts`
-- **RadioBOSS Fork Fase 1–6 (`21`–`26`):** `21-stability-hotkeys-and-confirmations.spec.ts`, `22-performance-and-canvas-waveform.spec.ts`, `23-radioboss-automation-parity.spec.ts`, `24-studio-workspace-dnd-and-queue.spec.ts`, `25-track-tool-segue-and-cartwall-v2.spec.ts`, `26-multitab-aux-requests-and-audit.spec.ts`
+- **Broadcast & Studio Suite Fase 1–6 (`21`–`26`):** `21-stability-hotkeys-and-confirmations.spec.ts`, `22-performance-and-canvas-waveform.spec.ts`, `23-radioboss-automation-parity.spec.ts`, `24-studio-workspace-dnd-and-queue.spec.ts`, `25-track-tool-segue-and-cartwall-v2.spec.ts`, `26-multitab-aux-requests-and-audit.spec.ts`
+- **Broadcast Pro Parity — Fase 1 (`27`):** `27-multi-encoder-and-hls.spec.ts`
+- **Broadcast Pro Parity — Fase 2 (`28`):** `28-live-studio-routing-and-bed.spec.ts`
+- **Broadcast Pro Parity — Fase 3 (`29`):** `29-smart-playlists-bpm-duplicates.spec.ts`
+- **Broadcast Pro Parity — Fase 4 (`30`):** `30-embed-widget-and-bulletins.spec.ts`

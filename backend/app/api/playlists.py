@@ -8,6 +8,7 @@ that can be saved and loaded into the playback queue.
 import logging
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
@@ -26,6 +27,135 @@ router = APIRouter(
 
 
 # ─── Playlist CRUD ───────────────────────────────────────────────────────
+
+class SmartPlaylistRules(BaseModel):
+    genres: List[str] = []
+    categories: List[str] = []
+    rotation_tiers: List[str] = []
+    bpm_min: Optional[float] = None
+    bpm_max: Optional[float] = None
+    rating_min: Optional[int] = None
+    not_played_hours: Optional[int] = None
+    limit: int = 50
+    order_by: str = "coldest"  # coldest | random | rating | bpm
+
+
+class SmartPlaylistCreate(BaseModel):
+    name: str
+    description: str = ""
+    rules: SmartPlaylistRules
+
+
+async def evaluate_smart_rules(session: AsyncSession, rules: dict) -> list:
+    """Evaluate dynamic Smart Playlist filter rules against MusicTrack."""
+    import random
+    from datetime import datetime, timedelta
+    from sqlalchemy import select, or_
+    from app.models.models import MusicTrack
+
+    q = select(MusicTrack).where(MusicTrack.disabled == False)
+
+    genres = [g.strip() for g in (rules.get("genres") or []) if g and g.strip()]
+    if genres:
+        q = q.where(or_(*[MusicTrack.genre.ilike(f"%{g}%") for g in genres]))
+
+    categories = [c.strip() for c in (rules.get("categories") or []) if c and c.strip()]
+    if categories:
+        q = q.where(MusicTrack.category.in_(categories))
+
+    tiers = [t.strip().lower() for t in (rules.get("rotation_tiers") or []) if t and t.strip()]
+    if tiers:
+        q = q.where(MusicTrack.rotation_tier.in_(tiers))
+
+    if rules.get("bpm_min") is not None:
+        q = q.where(MusicTrack.bpm >= float(rules["bpm_min"]))
+    if rules.get("bpm_max") is not None:
+        q = q.where(MusicTrack.bpm <= float(rules["bpm_max"]))
+    if rules.get("rating_min") is not None:
+        q = q.where(MusicTrack.rating >= int(rules["rating_min"]))
+    if rules.get("not_played_hours") is not None and int(rules["not_played_hours"]) > 0:
+        cutoff = datetime.utcnow() - timedelta(hours=int(rules["not_played_hours"]))
+        q = q.where((MusicTrack.last_played.is_(None)) | (MusicTrack.last_played < cutoff))
+
+    order_by = rules.get("order_by", "coldest")
+    if order_by == "rating":
+        q = q.order_by(MusicTrack.rating.desc())
+    elif order_by == "bpm":
+        q = q.order_by(MusicTrack.bpm.asc())
+    else:
+        q = q.order_by(MusicTrack.last_played.asc().nullsfirst())
+
+    limit = max(1, min(500, int(rules.get("limit", 50) or 50)))
+    res = await session.execute(q.limit(limit * 2 if order_by == "random" else limit))
+    tracks = list(res.scalars().all())
+    if order_by == "random":
+        random.shuffle(tracks)
+        tracks = tracks[:limit]
+    return tracks
+
+
+@router.post("/smart", status_code=201, dependencies=[Depends(require_permission(PERM_MANAGE_PLAYLISTS))])
+async def create_smart_playlist(
+    payload: SmartPlaylistCreate,
+    session: AsyncSession = Depends(get_session),
+):
+    """Create a dynamic rule-based Smart Playlist."""
+    import json
+    import uuid
+    from app.models.models import PlaylistDB
+
+    pl = PlaylistDB(
+        id=str(uuid.uuid4()),
+        name=payload.name,
+        description=payload.description,
+        is_smart=True,
+        rules_json=json.dumps(payload.rules.model_dump()),
+    )
+    session.add(pl)
+    await session.commit()
+    await session.refresh(pl)
+    return playlist_service._playlist_to_dict(pl)
+
+
+@router.get("/{playlist_id}/evaluate")
+async def evaluate_smart_playlist(
+    playlist_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Evaluate a Smart Playlist and return its matching tracks."""
+    import json
+    from sqlalchemy import select
+    from app.models.models import PlaylistDB
+
+    res = await session.execute(select(PlaylistDB).where(PlaylistDB.id == playlist_id))
+    pl = res.scalar_one_or_none()
+    if not pl:
+        raise HTTPException(status_code=404, detail="Playlist not found")
+    if not getattr(pl, "is_smart", False):
+        raise HTTPException(status_code=400, detail="Playlist is not a smart playlist")
+
+    rules = json.loads(pl.rules_json) if pl.rules_json else {}
+    tracks = await evaluate_smart_rules(session, rules)
+    return {
+        "playlist_id": pl.id,
+        "name": pl.name,
+        "total": len(tracks),
+        "tracks": [
+            {
+                "id": t.id,
+                "filename": t.filepath,
+                "artist": t.artist,
+                "title": t.title,
+                "genre": t.genre,
+                "bpm": t.bpm,
+                "category": t.category,
+                "rotation_tier": t.rotation_tier,
+                "duration": t.duration,
+            }
+            for t in tracks
+        ],
+    }
+
 
 @router.post("", dependencies=[Depends(require_permission(PERM_MANAGE_PLAYLISTS))])
 async def create_playlist(
@@ -216,11 +346,35 @@ async def load_playlist_to_queue(
     clear_existing: bool = True,
     session: AsyncSession = Depends(get_session),
 ):
-    """Load all tracks from a playlist into the playback queue."""
+    """Load all tracks from a saved or smart playlist into the playback queue."""
     try:
-        result = await playlist_service.load_playlist_to_queue(
-            session, playlist_id, clear_existing=clear_existing
-        )
+        import json
+        from sqlalchemy import select
+        from app.models.models import PlaylistDB
+        from app.services.redis_queue import clear_queue as redis_clear_queue, add_to_queue as redis_add_to_queue
+
+        pl_res = await session.execute(select(PlaylistDB).where(PlaylistDB.id == playlist_id))
+        pl_obj = pl_res.scalar_one_or_none()
+        if pl_obj and getattr(pl_obj, "is_smart", False):
+            rules = json.loads(pl_obj.rules_json) if pl_obj.rules_json else {}
+            matched = await evaluate_smart_rules(session, rules)
+            if clear_existing:
+                await redis_clear_queue()
+            added_list = []
+            for t in matched:
+                await redis_add_to_queue(t.filepath)
+                added_list.append({"filename": t.filepath, "artist": t.artist, "title": t.title})
+            result = {
+                "loaded_count": len(added_list),
+                "failed_count": 0,
+                "total": len(added_list),
+                "failed": [],
+                "added": added_list,
+            }
+        else:
+            result = await playlist_service.load_playlist_to_queue(
+                session, playlist_id, clear_existing=clear_existing
+            )
         # If queue was empty, start playing
         if result.get("loaded_count", 0) > 0:
             engine = get_engine()

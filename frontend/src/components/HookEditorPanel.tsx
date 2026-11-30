@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useI18n } from '../lib/I18nContext';
+import { useSettings } from '../lib/SettingsContext';
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -80,6 +81,7 @@ interface Props {
 
 export function HookEditorPanel({ track, onClose, onSaved }: Props) {
   const { dict } = useI18n();
+  const { pflAudioDeviceId } = useSettings();
   // ─── State ─────────────────────────────────────────────────────────
   const [hookIn, setHookIn] = useState<string>(
     track.hook_in != null ? String(track.hook_in) : ''
@@ -263,6 +265,9 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
       const audio = new Audio(url);
       if (cueInSec && parseFloat(cueInSec) > 0) {
         audio.currentTime = parseFloat(cueInSec);
+      }
+      if (pflAudioDeviceId && pflAudioDeviceId !== 'default' && typeof (audio as any).setSinkId === 'function') {
+        await (audio as any).setSinkId(pflAudioDeviceId).catch(() => {});
       }
       audio.onended = () => setPflPlaying(false);
       await audio.play();

@@ -60,6 +60,8 @@ class MusicTrack(Base):
     rating: Mapped[int] = mapped_column(Integer, default=0)
     category: Mapped[str] = mapped_column(String(16), default="A", index=True)
     weight: Mapped[int] = mapped_column(Integer, default=100)
+    rotation_tier: Mapped[str] = mapped_column(String(16), default="standard")
+    file_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True, default=None)
     
     # ALOM-specific fields
     language: Mapped[str] = mapped_column(String(64), default="")
@@ -359,6 +361,8 @@ class PlaylistDB(Base):
     name: Mapped[str] = mapped_column(String(256), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
     is_favorite: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_smart: Mapped[bool] = mapped_column(Boolean, default=False)
+    rules_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

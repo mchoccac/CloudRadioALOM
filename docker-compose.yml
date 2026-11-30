@@ -63,16 +63,19 @@ services:
       retries: 3
 
   backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
     image: cloud-radio-alom-backend:v1.0.0
     container_name: cloud-radio-alom-backend
     ports:
-      - "${STREAM_PORT}:8000"
+      - "${STREAM_PORT:-8000}:8000"
     volumes:
       - ./audio:/audio
       - ./archive:/archive
       - ./backend:/app
       - ./tts_models:/usr/share/piper/voices
-      - /media/BACKUP/001_mchoc/MusicaVideo/MiMusica/:/musica:ro
+      - ${EXTRA_MUSIC_DIR:-./audio}:/musica:ro
 
     depends_on:
       db:
@@ -94,7 +97,7 @@ services:
       - JWT_SECRET=${JWT_SECRET:-cloud-radio-alom-change-me-in-production}
     restart: unless-stopped
     healthcheck:
-      test: [ "CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:${STREAM_PORT}/api/status').read()\"" ]
+      test: [ "CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/status').read()\"" ]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -117,6 +120,9 @@ services:
     # Sin depends_on: db, redis — usa SQLite + fakeredis (autónomo)
 
   frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
     image: cloud-radio-alom-frontend:v1.0.0
     container_name: cloud-radio-alom-frontend
     ports:
@@ -124,9 +130,7 @@ services:
     volumes:
       - ./frontend/src:/app/src
       - ./frontend/tailwind.config.ts:/app/tailwind.config.ts:ro
-      - ./audio:/audio
       - ./frontend/public:/app/public
-      - /media/BACKUP/001_mchoc/MusicaVideo/MiMusica/:/musica:ro
     depends_on:
       - backend
     environment:
@@ -135,7 +139,7 @@ services:
       - WATCHPACK_POLLING=${WATCHPACK_POLLING}
     restart: unless-stopped
 
-  # E2E browser suite against live stack (01-13 specs) — see ./UAT/README.md
+  # E2E browser suite against live stack — see ./UAT/README.md
   playwright-tests:
     profiles: [ "e2e" ]
     build:
@@ -158,7 +162,8 @@ services:
       - ./UAT/playwright-e2e/test-results:/tests/test-results
     ipc: host
 
-  # Optional HTTPS/WSS Reverse Proxy (enable with: docker compose --profile proxy up -d)
+  # Optional HTTPS/WSS Reverse Proxy — Local LAN (tls internal)
+  # Enable with: docker compose --profile proxy up -d
   caddy:
     profiles: [ "proxy" ]
     image: caddy:2-alpine
@@ -167,7 +172,7 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      - RADIO_DOMAIN=${RADIO_DOMAIN:-localhost}
+      - RADIO_DOMAIN=${RADIO_DOMAIN:-radio.local}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./caddy/caddy_data:/data
@@ -175,4 +180,28 @@ services:
     depends_on:
       - backend
       - frontend
+      - icecast
+    restart: unless-stopped
+
+  # Optional HTTPS/WSS Reverse Proxy — Let's Encrypt DNS-01 (Cloudflare)
+  # Enable with: docker compose --profile proxy-dns up -d --build
+  caddy-dns:
+    profiles: [ "proxy-dns" ]
+    build: ./caddy
+    image: cloud-radio-alom-caddy-dns:latest
+    container_name: cloud-radio-alom-caddy-dns
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - RADIO_DOMAIN=${RADIO_DOMAIN}
+      - CF_API_TOKEN=${CF_API_TOKEN}
+    volumes:
+      - ./Caddyfile.dns:/etc/caddy/Caddyfile:ro
+      - ./caddy/caddy_data:/data
+      - ./caddy/caddy_config:/config
+    depends_on:
+      - backend
+      - frontend
+      - icecast
     restart: unless-stopped

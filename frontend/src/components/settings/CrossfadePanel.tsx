@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useToast } from '../../lib/ToastContext';
 import { useI18n } from '../../lib/I18nContext';
+import { RequirePermission } from '../../lib/RequirePermission';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -227,6 +228,13 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
   const [fileTypes, setFileTypes] = useState<FileTypeInfo[]>([]);
   const [selectedFileTypeId, setSelectedFileTypeId] = useState<string>('');
   const [fileTypeOverrides, setFileTypeOverrides] = useState<Partial<FileTypeInfo>>({});
+  const [autoIntro, setAutoIntro] = useState({
+    enabled: false,
+    sweeper_category: 'Jingle',
+    duck_volume: 0.35,
+    min_intro_ms: 3000,
+    safety_margin_ms: 200,
+  });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -257,6 +265,12 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
 
   useEffect(() => {
     fetchData();
+    fetch(`${API_BASE}/api/settings/auto-intro`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) setAutoIntro(d);
+      })
+      .catch(() => {});
   }, [fetchData]);
 
   // Fetch file type details when selected
@@ -502,6 +516,85 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
             </button>
           </div>
         )}
+      </div>
+
+      {/* ─── Auto Intro (Sweeper Overlay on intro_ms) ─── */}
+      <SectionHeader
+        title={dict.settingsCrossfade.autoIntroTitle}
+        description={dict.settingsCrossfade.autoIntroDesc}
+      />
+      <div data-testid="auto-intro-section" className="px-4 py-3 space-y-3">
+        <CheckboxField
+          label={dict.settingsCrossfade.autoIntroEnable}
+          checked={autoIntro.enabled}
+          onChange={(v) => setAutoIntro((s) => ({ ...s, enabled: v }))}
+        />
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          <div>
+            <label className="block text-studio-text-dim mb-1">{dict.settingsCrossfade.autoIntroCategory}</label>
+            <input
+              type="text"
+              value={autoIntro.sweeper_category}
+              onChange={(e) => setAutoIntro((s) => ({ ...s, sweeper_category: e.target.value }))}
+              className="w-full px-2 py-1.5 rounded bg-studio-surface-2 border border-studio-border text-studio-text"
+            />
+          </div>
+          <div>
+            <label className="block text-studio-text-dim mb-1">{dict.settingsCrossfade.autoIntroDuck}</label>
+            <input
+              type="number"
+              min={0}
+              max={1}
+              step={0.05}
+              value={autoIntro.duck_volume}
+              onChange={(e) => setAutoIntro((s) => ({ ...s, duck_volume: parseFloat(e.target.value) || 0.35 }))}
+              className="w-full px-2 py-1.5 rounded bg-studio-surface-2 border border-studio-border text-studio-text"
+            />
+          </div>
+          <div>
+            <label className="block text-studio-text-dim mb-1">{dict.settingsCrossfade.autoIntroMinIntro}</label>
+            <input
+              type="number"
+              min={500}
+              max={60000}
+              step={500}
+              value={autoIntro.min_intro_ms}
+              onChange={(e) => setAutoIntro((s) => ({ ...s, min_intro_ms: parseInt(e.target.value, 10) || 3000 }))}
+              className="w-full px-2 py-1.5 rounded bg-studio-surface-2 border border-studio-border text-studio-text"
+            />
+          </div>
+          <div>
+            <label className="block text-studio-text-dim mb-1">{dict.settingsCrossfade.autoIntroMargin}</label>
+            <input
+              type="number"
+              min={0}
+              max={2000}
+              step={50}
+              value={autoIntro.safety_margin_ms}
+              onChange={(e) => setAutoIntro((s) => ({ ...s, safety_margin_ms: parseInt(e.target.value, 10) || 200 }))}
+              className="w-full px-2 py-1.5 rounded bg-studio-surface-2 border border-studio-border text-studio-text"
+            />
+          </div>
+        </div>
+        <RequirePermission permission="edit_settings" disableInstead>
+          <button
+            type="button"
+            data-testid="auto-intro-save-btn"
+            onClick={async () => {
+              const res = await fetch(`${API_BASE}/api/settings/auto-intro`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(autoIntro),
+              });
+              if (res.ok) {
+                toast({ type: 'success', message: dict.settingsCrossfade.autoIntroSaved });
+              }
+            }}
+            className="px-4 py-1.5 text-xs font-medium rounded bg-studio-accent text-white hover:bg-studio-accent/90"
+          >
+            {dict.settingsCrossfade.autoIntroSave}
+          </button>
+        </RequirePermission>
       </div>
 
       {/* ─── Info Section ─── */}

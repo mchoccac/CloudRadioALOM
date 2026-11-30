@@ -127,6 +127,8 @@ export interface SavedPlaylist {
   name: string;
   description: string;
   is_favorite: boolean;
+  is_smart?: boolean;
+  rules?: Record<string, any> | null;
   track_count: number;
   total_duration: number;
   created_at: string;

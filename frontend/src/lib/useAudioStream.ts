@@ -30,6 +30,7 @@ interface UseAudioStreamReturn {
   connected: boolean;
   audioFormat: AudioFormat | null;
   resumeAudio: () => Promise<void>;
+  setMainSinkId: (deviceId: string) => Promise<boolean>;
 }
 
 /**
@@ -374,10 +375,34 @@ export function useAudioStream(): UseAudioStreamReturn {
     };
   }, [connect]);
 
+  const setMainSinkId = useCallback(async (deviceId: string): Promise<boolean> => {
+    const ctx = audioContextRef.current as (AudioContext & { setSinkId?: (id: string) => Promise<void> }) | null;
+    if (!ctx || typeof ctx.setSinkId !== 'function') {
+      return false;
+    }
+    try {
+      await ctx.setSinkId(deviceId === 'default' ? '' : deviceId);
+      return true;
+    } catch (err) {
+      console.warn('[Audio] Failed to set main AudioContext sinkId:', err);
+      return false;
+    }
+  }, []);
+
+  useEffect(() => {
+    const onSinkChanged = (e: Event) => {
+      const devId = (e as CustomEvent<string>).detail || 'default';
+      setMainSinkId(devId);
+    };
+    window.addEventListener('alom-main-sink-changed', onSinkChanged);
+    return () => window.removeEventListener('alom-main-sink-changed', onSinkChanged);
+  }, [setMainSinkId]);
+
   return {
     connected,
     audioFormat,
     resumeAudio,
+    setMainSinkId,
   };
 }
 

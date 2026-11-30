@@ -491,11 +491,19 @@ async def load_playlist_to_queue(
 
 def _playlist_to_dict(playlist: PlaylistDB) -> Dict[str, Any]:
     """Convert a PlaylistDB ORM object to a dict."""
+    rules = None
+    if getattr(playlist, "rules_json", None):
+        try:
+            rules = json.loads(playlist.rules_json)
+        except Exception:
+            rules = None
     return {
         "id": playlist.id,
         "name": playlist.name,
         "description": playlist.description,
         "is_favorite": playlist.is_favorite,
+        "is_smart": bool(getattr(playlist, "is_smart", False)),
+        "rules": rules,
         "created_at": playlist.created_at.isoformat() if playlist.created_at else "",
         "updated_at": playlist.updated_at.isoformat() if playlist.updated_at else "",
     }

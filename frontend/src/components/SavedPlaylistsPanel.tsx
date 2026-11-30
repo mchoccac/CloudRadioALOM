@@ -38,6 +38,13 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
+  const [showSmart, setShowSmart] = useState(false);
+  const [smartName, setSmartName] = useState('');
+  const [smartGenres, setSmartGenres] = useState('');
+  const [smartCategories, setSmartCategories] = useState('');
+  const [smartBpmMin, setSmartBpmMin] = useState('');
+  const [smartBpmMax, setSmartBpmMax] = useState('');
+  const [smartLimit, setSmartLimit] = useState('50');
 
   useEffect(() => {
     fetchPlaylists();
@@ -84,6 +91,14 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
         <span>💾 {dict.savedPlaylistsPanel.title}</span>
         <div className="flex items-center gap-2">
           <button
+            type="button"
+            data-testid="new-smart-playlist-btn"
+            onClick={() => setShowSmart(!showSmart)}
+            className="text-xs px-2 py-1 rounded bg-purple-500/20 text-purple-300 hover:bg-purple-500/30 transition-colors"
+          >
+            {dict.savedPlaylistsPanel.newSmartBtn}
+          </button>
+          <button
             onClick={() => setShowCreate(!showCreate)}
             className="text-xs px-2 py-1 rounded bg-studio-accent/20 text-studio-accent hover:bg-studio-accent/30 transition-colors"
           >
@@ -94,6 +109,97 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
           </button>
         </div>
       </div>
+
+      {/* Smart Playlist form */}
+      {showSmart && (
+        <div data-testid="smart-playlist-form" className="p-3 border-b border-studio-border bg-studio-surface-2/50 space-y-2 text-xs">
+          <div className="font-semibold text-studio-text">{dict.savedPlaylistsPanel.smartTitle}</div>
+          <input
+            type="text"
+            data-testid="smart-name-input"
+            placeholder={dict.savedPlaylistsPanel.namePlaceholder}
+            value={smartName}
+            onChange={(e) => setSmartName(e.target.value)}
+            className="w-full px-2 py-1.5 rounded bg-studio-bg border border-studio-border text-studio-text"
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              type="text"
+              placeholder={dict.savedPlaylistsPanel.smartGenres}
+              value={smartGenres}
+              onChange={(e) => setSmartGenres(e.target.value)}
+              className="px-2 py-1 rounded bg-studio-bg border border-studio-border text-studio-text"
+            />
+            <input
+              type="text"
+              placeholder={dict.savedPlaylistsPanel.smartCategories}
+              value={smartCategories}
+              onChange={(e) => setSmartCategories(e.target.value)}
+              className="px-2 py-1 rounded bg-studio-bg border border-studio-border text-studio-text"
+            />
+            <input
+              type="number"
+              placeholder={dict.savedPlaylistsPanel.smartBpmMin}
+              value={smartBpmMin}
+              onChange={(e) => setSmartBpmMin(e.target.value)}
+              className="px-2 py-1 rounded bg-studio-bg border border-studio-border text-studio-text"
+            />
+            <input
+              type="number"
+              placeholder={dict.savedPlaylistsPanel.smartBpmMax}
+              value={smartBpmMax}
+              onChange={(e) => setSmartBpmMax(e.target.value)}
+              className="px-2 py-1 rounded bg-studio-bg border border-studio-border text-studio-text"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              placeholder={dict.savedPlaylistsPanel.smartLimit}
+              value={smartLimit}
+              onChange={(e) => setSmartLimit(e.target.value)}
+              className="w-24 px-2 py-1 rounded bg-studio-bg border border-studio-border text-studio-text"
+            />
+            <button
+              type="button"
+              data-testid="smart-create-submit"
+              onClick={async () => {
+                if (!smartName.trim()) return;
+                const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+                const res = await fetch(`${apiBase}/api/playlists/smart`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    name: smartName.trim(),
+                    rules: {
+                      genres: smartGenres.split(',').map((s) => s.trim()).filter(Boolean),
+                      categories: smartCategories.split(',').map((s) => s.trim()).filter(Boolean),
+                      bpm_min: smartBpmMin ? Number(smartBpmMin) : null,
+                      bpm_max: smartBpmMax ? Number(smartBpmMax) : null,
+                      limit: Number(smartLimit) || 50,
+                    },
+                  }),
+                });
+                if (res.ok) {
+                  setSmartName('');
+                  setShowSmart(false);
+                  await fetchPlaylists();
+                }
+              }}
+              className="px-3 py-1 rounded bg-studio-accent text-white hover:bg-studio-accent/80"
+            >
+              {dict.savedPlaylistsPanel.smartCreate}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSmart(false)}
+              className="px-2 py-1 text-studio-text-dim hover:text-studio-text"
+            >
+              {dict.savedPlaylistsPanel.cancel}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Create form */}
       {showCreate && (

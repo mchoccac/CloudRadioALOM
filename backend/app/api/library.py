@@ -51,6 +51,7 @@ class BatchUpdateRequest(BaseModel):
     genre: Optional[str] = None
     disabled: Optional[bool] = None
     weight: Optional[int] = None
+    rotation_tier: Optional[str] = None
 
 
 class BatchAnalyzeRequest(BaseModel):
@@ -63,10 +64,12 @@ async def batch_update_tracks(
     payload: BatchUpdateRequest,
     db: AsyncSession = Depends(get_session),
 ):
-    """Bulk update category, genre, disabled, or weight for multiple tracks."""
+    """Bulk update category, genre, disabled, weight, or rotation_tier for multiple tracks."""
     from sqlalchemy import select
     if not payload.track_ids:
         return {"updated": 0}
+    if payload.rotation_tier is not None and payload.rotation_tier.lower() not in ("power", "recurrent", "gold", "standard"):
+        raise HTTPException(status_code=400, detail="Invalid rotation_tier")
     res = await db.execute(select(MusicTrack).where(MusicTrack.id.in_(payload.track_ids)))
     tracks = res.scalars().all()
     for t in tracks:
@@ -78,6 +81,8 @@ async def batch_update_tracks(
             t.disabled = payload.disabled
         if payload.weight is not None:
             t.weight = payload.weight
+        if payload.rotation_tier is not None:
+            t.rotation_tier = payload.rotation_tier.lower()
     await db.commit()
     return {"updated": len(tracks)}
 
@@ -457,4 +462,102 @@ async def get_lufs_scan_status(db: AsyncSession = Depends(get_session)):
         "total": scanner._total,
         "analyzed": scanner._analyzed,
         "max_workers": max_workers,
+    }
+
+
+# ─── BPM Batch Scan & Duplicate Detector ───────────────────────────────
+
+_bpm_scan_in_progress = False
+_bpm_scanner_instance = None
+
+
+def _get_bpm_scanner():
+    global _bpm_scanner_instance
+    if _bpm_scanner_instance is None:
+        from app.services.bpm_detector import BPMScanner
+        from app.database import get_session_sync
+        _bpm_scanner_instance = BPMScanner(get_session_sync())
+    return _bpm_scanner_instance
+
+
+@router.post("/scan-bpm", dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
+async def scan_bpm(background_tasks: BackgroundTasks, max_workers: int = 2):
+    """Trigger background BPM detection for unanalyzed tracks."""
+    global _bpm_scan_in_progress
+    if _bpm_scan_in_progress:
+        raise HTTPException(status_code=400, detail="BPM scan already in progress")
+
+    _bpm_scan_in_progress = True
+    scanner = _get_bpm_scanner()
+
+    async def _run_bpm():
+        try:
+            await scanner.scan_all(max_workers=max_workers)
+        finally:
+            global _bpm_scan_in_progress
+            _bpm_scan_in_progress = False
+
+    background_tasks.add_task(_run_bpm)
+    return {"status": "accepted", "message": "BPM scan started"}
+
+
+@router.get("/scan-bpm/status")
+async def get_bpm_scan_status():
+    """Get current background BPM scan progress."""
+    scanner = _get_bpm_scanner()
+    return {
+        "is_scanning": _bpm_scan_in_progress,
+        "total": scanner._total,
+        "analyzed": scanner._analyzed,
+        "max_workers": scanner._max_workers,
+    }
+
+
+def _normalize_text(val: str) -> str:
+    import re
+    import unicodedata
+    norm = unicodedata.normalize("NFKD", val or "").encode("ascii", "ignore").decode("ascii")
+    norm = re.sub(r"[^a-z0-9]+", " ", norm.lower()).strip()
+    return norm
+
+
+@router.get("/duplicates", dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
+async def detect_duplicates(db: AsyncSession = Depends(get_session)):
+    """Detect exact (SHA-256 file_hash) and similar (normalized artist+title) duplicate tracks."""
+    from collections import defaultdict
+    from sqlalchemy import select
+
+    res = await db.execute(select(MusicTrack).where(MusicTrack.disabled == False))
+    tracks = res.scalars().all()
+
+    by_hash: dict[str, list] = defaultdict(list)
+    by_meta: dict[str, list] = defaultdict(list)
+
+    def _serialize(t: MusicTrack) -> dict:
+        return {
+            "id": t.id,
+            "filename": t.filename,
+            "filepath": t.filepath,
+            "artist": t.artist,
+            "title": t.title,
+            "duration": t.duration,
+            "bitrate": t.bitrate,
+            "file_hash": t.file_hash,
+        }
+
+    for t in tracks:
+        if t.file_hash:
+            by_hash[t.file_hash].append(_serialize(t))
+        key = f"{_normalize_text(t.artist)}|{_normalize_text(t.title)}"
+        if key != "|":
+            by_meta[key].append(_serialize(t))
+
+    exact_groups = [{"key": h, "tracks": grp} for h, grp in by_hash.items() if len(grp) > 1]
+    similar_groups = [{"key": k, "tracks": grp} for k, grp in by_meta.items() if len(grp) > 1]
+
+    return {
+        "exact_groups": exact_groups,
+        "similar_groups": similar_groups,
+        "total_exact": len(exact_groups),
+        "total_similar": len(similar_groups),
     }

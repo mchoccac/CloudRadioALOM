@@ -608,11 +608,24 @@ async def build_dynamic_bulletin_script(
         weather = {"temp_c": 22.0, "description": "despejado"}
 
     if headlines is None:
+        from app.services.rss_fetcher import fetch_text_headlines
+
         res = await session.execute(
             select(RssFeed).where(RssFeed.enabled == True).limit(max_headlines)
         )
         feeds = res.scalars().all()
-        headlines = [f"Boletín de {f.name}." for f in feeds if f.name]
+        collected: list[str] = []
+        for f in feeds:
+            try:
+                items = await fetch_text_headlines(f.url, max_items=2)
+                if items:
+                    collected.extend(items)
+                elif f.name:
+                    collected.append(f"Boletín de {f.name}.")
+            except Exception:
+                if f.name:
+                    collected.append(f"Boletín de {f.name}.")
+        headlines = collected[:max_headlines]
 
     parts = [
         f"Boletín informativo. Son las {now.strftime('%H:%M')} en {city}.",

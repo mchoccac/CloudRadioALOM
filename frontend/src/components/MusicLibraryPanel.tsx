@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { HookEditorPanel } from './HookEditorPanel';
 import { useI18n } from '@/lib/I18nContext';
+import { useSettings } from '@/lib/SettingsContext';
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -23,6 +24,8 @@ interface MusicTrack {
   year: string;
   genre: string;
   duration: number;
+  bpm?: number;
+  rotation_tier?: string;
   bitrate: number;
   sample_rate: number;
   channels: number;
@@ -104,6 +107,7 @@ interface Props {
 
 export function MusicLibraryPanel({ onAddToQueue }: Props) {
   const { dict, t } = useI18n();
+  const { pflAudioDeviceId } = useSettings();
   // Search & pagination
   const [query, setQuery] = useState('');
   const [artistFilter, setArtistFilter] = useState('');
@@ -117,6 +121,9 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
   const [loading, setLoading] = useState(false);
   const [stats, setStats] = useState<LibraryStats | null>(null);
   const [showStats, setShowStats] = useState(false);
+  const [showDuplicates, setShowDuplicates] = useState(false);
+  const [duplicatesData, setDuplicatesData] = useState<{ exact_groups: any[]; similar_groups: any[] } | null>(null);
+  const [dupTab, setDupTab] = useState<'exact' | 'similar'>('exact');
 
 
 
@@ -233,6 +240,9 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
 
       if (track.cue_in_ms && track.cue_in_ms > 0) {
         audio.currentTime = track.cue_in_ms / 1000;
+      }
+      if (pflAudioDeviceId && pflAudioDeviceId !== 'default' && typeof (audio as any).setSinkId === 'function') {
+        await (audio as any).setSinkId(pflAudioDeviceId).catch(() => {});
       }
       pflAudioRef.current = audio;
       await audio.play();
@@ -380,6 +390,20 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
           <span className="text-xs font-normal text-studio-text-dim">
             {dict.libraryPanel.tracksCount.replace('{count}', String(total))}
           </span>
+          <button
+            type="button"
+            data-testid="open-duplicates-btn"
+            onClick={async () => {
+              setShowDuplicates(true);
+              try {
+                const res = await fetch(`${API_BASE}/api/library/duplicates`);
+                if (res.ok) setDuplicatesData(await res.json());
+              } catch {}
+            }}
+            className="text-xs px-2 py-0.5 rounded bg-studio-surface-2 hover:bg-studio-surface-3 text-studio-text-dim hover:text-studio-text transition-colors"
+          >
+            🧬 {dict.libraryPanel.duplicatesBtn}
+          </button>
           <button
             onClick={() => { setShowStats(!showStats); if (!showStats) fetchStats(); }}
             className="text-xs px-2 py-0.5 rounded bg-studio-surface-2 hover:bg-studio-surface-3 text-studio-text-dim hover:text-studio-text transition-colors"
@@ -608,9 +632,19 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
                   {track.album || '—'}
                 </div>
 
-                {/* Genre */}
-                <div className="w-14 shrink-0 hidden lg:block text-[10px] text-studio-text-dim text-center truncate">
-                  {track.genre || '—'}
+                {/* Genre + BPM / Rotation Tier */}
+                <div className="w-24 shrink-0 hidden lg:flex items-center justify-center gap-1 text-[10px] text-studio-text-dim truncate">
+                  <span className="truncate">{track.genre || '—'}</span>
+                  {track.bpm && track.bpm > 0 ? (
+                    <span className="px-1 rounded bg-studio-surface-3 text-studio-text font-mono">
+                      {Math.round(track.bpm)}
+                    </span>
+                  ) : null}
+                  {track.rotation_tier && track.rotation_tier !== 'standard' ? (
+                    <span className="px-1 rounded bg-studio-accent/20 text-studio-accent uppercase font-semibold">
+                      {track.rotation_tier[0]}
+                    </span>
+                  ) : null}
                 </div>
 
                 {/* Duration */}
@@ -755,6 +789,65 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
                 <path d="M9 18l6-6-6-6" />
               </svg>
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Duplicates Detector Modal */}
+      {showDuplicates && (
+        <div data-testid="duplicates-modal" className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-4">
+          <div className="bg-studio-surface border border-studio-border rounded-lg shadow-2xl w-full max-w-2xl max-h-[80vh] flex flex-col">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-studio-border">
+              <h3 className="text-sm font-semibold text-studio-text">🧬 {dict.libraryPanel.duplicatesTitle}</h3>
+              <button onClick={() => setShowDuplicates(false)} className="text-studio-text-dim hover:text-studio-text text-xs">✕</button>
+            </div>
+            <div className="flex gap-2 px-4 pt-3 border-b border-studio-border">
+              <button
+                type="button"
+                onClick={() => setDupTab('exact')}
+                className={`px-3 py-1.5 text-xs rounded-t ${dupTab === 'exact' ? 'bg-studio-accent text-white' : 'text-studio-text-dim'}`}
+              >
+                {dict.libraryPanel.exactDuplicates} ({duplicatesData?.exact_groups?.length ?? 0})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDupTab('similar')}
+                className={`px-3 py-1.5 text-xs rounded-t ${dupTab === 'similar' ? 'bg-studio-accent text-white' : 'text-studio-text-dim'}`}
+              >
+                {dict.libraryPanel.similarDuplicates} ({duplicatesData?.similar_groups?.length ?? 0})
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-3 flex-1">
+              {((dupTab === 'exact' ? duplicatesData?.exact_groups : duplicatesData?.similar_groups) || []).length === 0 ? (
+                <p className="text-xs text-studio-text-dim text-center py-6">{dict.libraryPanel.noDuplicates}</p>
+              ) : (
+                ((dupTab === 'exact' ? duplicatesData?.exact_groups : duplicatesData?.similar_groups) || []).map((grp: any, gi: number) => (
+                  <div key={gi} className="border border-studio-border rounded-lg p-2.5 space-y-1.5 bg-studio-surface-2/40">
+                    {grp.tracks.map((dt: any) => (
+                      <div key={dt.id} className="flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-studio-text truncate">{dt.artist} - {dt.title}</div>
+                          <div className="text-[10px] text-studio-text-dim truncate">{dt.filepath}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await fetch(`${API_BASE}/api/library/tracks/${dt.id}`, { method: 'DELETE' });
+                            if (res.ok) {
+                              const r2 = await fetch(`${API_BASE}/api/library/duplicates`);
+                              if (r2.ok) setDuplicatesData(await r2.json());
+                            }
+                          }}
+                          className="px-2 py-1 rounded text-[11px] text-red-400 hover:bg-red-500/10"
+                        >
+                          {dict.libraryPanel.deleteTrack}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         </div>
       )}

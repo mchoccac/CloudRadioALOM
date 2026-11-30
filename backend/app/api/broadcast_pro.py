@@ -2,9 +2,12 @@
 Broadcast Pro API — Multi-Encoder Streaming, AUX Players, Song Requests & Audit Log.
 """
 
+import json
+import re
 import time
 from typing import Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,9 +21,10 @@ from app.auth.deps import (
 )
 from app.database import get_session
 from app.engine.aux_player import get_aux_manager
-from app.models.models import AuditLogDB, BroadcastEncoderDB, SongRequestDB, User
+from app.models.models import AppSetting, AuditLogDB, BroadcastEncoderDB, SongRequestDB, User
 from app.services.audit_logger import audit_logs_to_csv, record_audit
 from app.services.encoder_manager import get_encoder_manager
+from app.services.hls_streamer import get_hls_streamer
 
 router = APIRouter(prefix="/api", tags=["Broadcast Pro"])
 
@@ -84,6 +88,30 @@ async def list_encoders(session: AsyncSession = Depends(get_session)):
     }
 
 
+class HLSSettingsBody(BaseModel):
+    hls_enabled: bool = False
+    hls_bitrate: int = 128
+    hls_segment_duration: int = 2
+
+
+_HLS_SEGMENT_RE = re.compile(r"^seg_\d+\.ts$")
+
+
+def _encoder_to_config(enc: BroadcastEncoderDB) -> Dict[str, Any]:
+    return {
+        "name": enc.name,
+        "protocol": enc.protocol,
+        "host": enc.host,
+        "port": enc.port,
+        "mount": enc.mount,
+        "password": enc.password,
+        "codec": enc.codec,
+        "bitrate": enc.bitrate,
+        "metadata_template": enc.metadata_template,
+        "enabled": enc.enabled,
+    }
+
+
 @router.post("/encoders", status_code=201, dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def create_encoder(
     body: EncoderCreate,
@@ -94,9 +122,47 @@ async def create_encoder(
     session.add(enc)
     await session.commit()
     await session.refresh(enc)
-    get_encoder_manager().register_encoder(enc.id, body.model_dump())
+    get_encoder_manager().sync_encoder(enc.id, body.model_dump())
     await record_audit(session, user.username, "encoder_create", target=enc.name, details=f"{enc.protocol}://{enc.host}:{enc.port}{enc.mount}")
-    return {"id": enc.id, "name": enc.name, "protocol": enc.protocol, "codec": enc.codec}
+    return {"id": enc.id, "name": enc.name, "protocol": enc.protocol, "codec": enc.codec, "enabled": enc.enabled}
+
+
+@router.put("/encoders/{encoder_id}", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
+async def update_encoder(
+    encoder_id: str,
+    body: EncoderCreate,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """Update an existing multi-encoder configuration and sync runtime."""
+    enc = await session.get(BroadcastEncoderDB, encoder_id)
+    if not enc:
+        raise HTTPException(status_code=404, detail="Encoder not found")
+    for k, v in body.model_dump().items():
+        setattr(enc, k, v)
+    await session.commit()
+    await session.refresh(enc)
+    get_encoder_manager().sync_encoder(enc.id, _encoder_to_config(enc))
+    await record_audit(session, user.username, "encoder_update", target=enc.name)
+    return {"id": enc.id, "name": enc.name, "protocol": enc.protocol, "codec": enc.codec, "enabled": enc.enabled}
+
+
+@router.post("/encoders/{encoder_id}/toggle", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
+async def toggle_encoder(
+    encoder_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """Toggle an encoder's enabled state and start/stop its worker."""
+    enc = await session.get(BroadcastEncoderDB, encoder_id)
+    if not enc:
+        raise HTTPException(status_code=404, detail="Encoder not found")
+    enc.enabled = not enc.enabled
+    await session.commit()
+    await session.refresh(enc)
+    get_encoder_manager().sync_encoder(enc.id, _encoder_to_config(enc))
+    await record_audit(session, user.username, "encoder_toggle", target=enc.name, details=f"enabled={enc.enabled}")
+    return {"id": enc.id, "enabled": enc.enabled}
 
 
 @router.delete("/encoders/{encoder_id}", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
@@ -111,8 +177,79 @@ async def delete_encoder(
     name = enc.name
     await session.delete(enc)
     await session.commit()
+    get_encoder_manager().remove_encoder(encoder_id)
     await record_audit(session, user.username, "encoder_delete", target=name)
     return {"status": "deleted"}
+
+
+# ─── HLS Output Settings & Public Stream Endpoints ───────────────────────────
+
+@router.get("/settings/hls", dependencies=[Depends(get_current_user)])
+async def get_hls_settings(session: AsyncSession = Depends(get_session)):
+    """Get HLS output configuration and runtime status."""
+    res = await session.execute(select(AppSetting).where(AppSetting.key == "hls_config"))
+    setting = res.scalar_one_or_none()
+    streamer = get_hls_streamer()
+    if setting and setting.value:
+        try:
+            saved = json.loads(setting.value)
+            return {**streamer.get_status(), **saved, "active": streamer.is_active()}
+        except Exception:
+            pass
+    return streamer.get_status()
+
+
+@router.put("/settings/hls", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
+async def update_hls_settings(
+    body: HLSSettingsBody,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """Update HLS output configuration and start/stop the HLS segmenter."""
+    payload = body.model_dump()
+    res = await session.execute(select(AppSetting).where(AppSetting.key == "hls_config"))
+    setting = res.scalar_one_or_none()
+    if setting:
+        setting.value = json.dumps(payload)
+    else:
+        session.add(AppSetting(key="hls_config", value=json.dumps(payload)))
+    await session.commit()
+
+    streamer = get_hls_streamer()
+    streamer.update_settings(payload)
+    await record_audit(session, user.username, "hls_settings_update", details=f"enabled={body.hls_enabled}")
+    return streamer.get_status()
+
+
+@router.get("/stream/hls/index.m3u8")
+async def get_hls_playlist():
+    """Public HLS master/media playlist endpoint."""
+    streamer = get_hls_streamer()
+    playlist_path = streamer.output_dir / "index.m3u8"
+    if not streamer.enabled or not playlist_path.exists():
+        raise HTTPException(status_code=404, detail="HLS stream is not active")
+    return FileResponse(
+        path=str(playlist_path),
+        media_type="application/vnd.apple.mpegurl",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
+
+
+@router.get("/stream/hls/{segment_name}")
+async def get_hls_segment(segment_name: str):
+    """Public HLS MPEG-TS segment endpoint with strict Path Traversal protection."""
+    if not _HLS_SEGMENT_RE.fullmatch(segment_name):
+        raise HTTPException(status_code=400, detail="Invalid segment name")
+    streamer = get_hls_streamer()
+    base_dir = streamer.output_dir.resolve()
+    seg_path = (base_dir / segment_name).resolve()
+    if seg_path.parent != base_dir or not seg_path.exists():
+        raise HTTPException(status_code=404, detail="Segment not found")
+    return FileResponse(
+        path=str(seg_path),
+        media_type="video/mp2t",
+        headers={"Cache-Control": "public, max-age=10"},
+    )
 
 
 # ─── AUX Player Endpoints ─────────────────────────────────────────────────────
@@ -156,18 +293,45 @@ async def submit_song_request(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
-    """Public listener song request endpoint with per-IP cooldown rate limiting."""
+    """Public listener song request endpoint with per-IP cooldown and Auto-DJ anti-repetition."""
+    from app.models.models import MusicTrack
+    from app.services.playlist_generator import generator
+
     client_ip = request.client.host if request.client else "unknown"
     now = time.monotonic()
     last_ts = _REQUEST_RATE_LIMIT.get(client_ip, 0.0)
     if now - last_ts < 5.0 and client_ip not in ("testclient", "127.0.0.1"):
         raise HTTPException(status_code=429, detail="Please wait before submitting another request")
+
+    artist = body.artist.strip()
+    title = body.title.strip()
+    if body.track_id:
+        track = await session.get(MusicTrack, body.track_id)
+        if track:
+            artist = artist or (track.artist or "")
+            title = title or (track.title or "")
+
+    # Check Auto-DJ anti-repetition separation rules
+    from datetime import datetime
+    await generator.get_settings()
+    history = await generator._get_recent_history(session, datetime.utcnow())
+    if artist and artist.lower() in history["artists"]:
+        raise HTTPException(
+            status_code=409,
+            detail="Artist was played recently (Auto-DJ separation rule)",
+        )
+    if title and title.lower() in history["titles"]:
+        raise HTTPException(
+            status_code=409,
+            detail="Track was played recently (Auto-DJ separation rule)",
+        )
+
     _REQUEST_RATE_LIMIT[client_ip] = now
 
     req = SongRequestDB(
         track_id=body.track_id,
-        artist=body.artist.strip(),
-        title=body.title.strip(),
+        artist=artist,
+        title=title,
         requester_name=(body.requester_name or "Listener").strip(),
         message=body.message.strip(),
         ip_address=client_ip,
@@ -210,13 +374,37 @@ async def approve_song_request(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
+    from app.models.models import MusicTrack
+    from app.services.redis_queue import add_to_queue
+
     req = await session.get(SongRequestDB, req_id)
     if not req:
         raise HTTPException(status_code=404, detail="Request not found")
     req.status = "approved"
+
+    enqueued = False
+    track = None
+    if req.track_id:
+        track = await session.get(MusicTrack, req.track_id)
+    if track is None and req.title:
+        res = await session.execute(
+            select(MusicTrack).where(
+                MusicTrack.title.ilike(req.title),
+                MusicTrack.disabled == False,
+            ).limit(1)
+        )
+        track = res.scalar_one_or_none()
+
+    if track and track.filepath:
+        try:
+            await add_to_queue(track.filepath)
+            enqueued = True
+        except FileNotFoundError:
+            enqueued = False
+
     await session.commit()
     await record_audit(session, user.username, "request_approve", target=f"{req.artist} - {req.title}")
-    return {"status": "approved", "id": req.id}
+    return {"status": "approved", "id": req.id, "enqueued": enqueued}
 
 
 @router.post("/requests/{req_id}/reject", dependencies=[Depends(require_permission(PERM_EDIT_QUEUE))])

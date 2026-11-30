@@ -110,8 +110,13 @@ async def test_webhook(user=Depends(require_permission(PERM_EDIT_SETTINGS))):
 @router.get("/api/public/now-playing")
 async def public_now_playing():
     """Public read-only Now Playing metadata for embeddable website widgets."""
+    from app.services.hls_streamer import get_hls_streamer
+
     engine = get_engine()
     st = engine.get_status()
+    hls_active = get_hls_streamer().is_active()
+    ic_cfg = getattr(engine.icecast_client, "settings", {}) or {}
+    icecast_mount = ic_cfg.get("icecast_mount", "/live")
     return {
         "artist": st.artist,
         "title": st.title,
@@ -119,6 +124,59 @@ async def public_now_playing():
         "duration": st.duration,
         "position": st.position,
         "state": st.state.value,
+        "hls_active": hls_active,
+        "stream_urls": {
+            "hls": "/api/stream/hls/index.m3u8" if hls_active else None,
+            "icecast": icecast_mount,
+        },
+    }
+
+
+@router.get("/api/public/catalog")
+async def public_catalog(
+    q: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=50),
+    session: AsyncSession = Depends(get_session),
+):
+    """Public read-only searchable music catalog for the listener request widget."""
+    from sqlalchemy import func, or_
+    from app.models.models import MusicTrack
+
+    stmt = select(MusicTrack).where(MusicTrack.disabled == False)
+    count_stmt = select(func.count(MusicTrack.id)).where(MusicTrack.disabled == False)
+
+    if q and q.strip():
+        term = f"%{q.strip()}%"
+        filt = or_(
+            MusicTrack.artist.ilike(term),
+            MusicTrack.title.ilike(term),
+            MusicTrack.album.ilike(term),
+        )
+        stmt = stmt.where(filt)
+        count_stmt = count_stmt.where(filt)
+
+    total = int((await session.execute(count_stmt)).scalar() or 0)
+    res = await session.execute(
+        stmt.order_by(MusicTrack.artist.asc(), MusicTrack.title.asc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    tracks = res.scalars().all()
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "tracks": [
+            {
+                "id": t.id,
+                "artist": t.artist,
+                "title": t.title,
+                "album": t.album,
+                "duration": t.duration,
+            }
+            for t in tracks
+        ],
     }
 
 

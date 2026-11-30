@@ -60,6 +60,8 @@ class TrackStatus(BaseModel):
     relay_mode: str = "NONE"
     relay_status: str = "INACTIVE"
     broadcast_enabled: bool = False
+    encoders_status: Dict[str, Any] = {}
+    hls_active: bool = False
     vu_level: float = -60.0
     vu_left: float = -60.0
     vu_right: float = -60.0
@@ -165,6 +167,7 @@ class MusicTrackBase(BaseModel):
     rating: int = 0
     category: str = "A"
     weight: int = 100
+    rotation_tier: str = "standard"
     language: str = ""
     gender: str = ""
     publisher: str = ""
@@ -228,6 +231,7 @@ class MusicTrackUpdate(BaseModel):
     rating: Optional[int] = None
     category: Optional[str] = None
     weight: Optional[int] = None
+    rotation_tier: Optional[str] = None
     language: Optional[str] = None
     gender: Optional[str] = None
     publisher: Optional[str] = None
@@ -268,6 +272,7 @@ class MusicTrackUpdate(BaseModel):
 
 class MusicTrackResponse(MusicTrackBase):
     id: str
+    file_hash: Optional[str] = None
     date_added: datetime
     date_modified: datetime
 

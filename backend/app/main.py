@@ -208,11 +208,46 @@ async def lifespan(app: FastAPI):
             mic_settings = await get_mic_settings(session)
             engine.update_mic_settings(mic_settings.model_dump())
             logger.info("Loaded microphone settings from database into engine")
+
+            from app.api.settings import get_auto_intro_settings
+            auto_intro_settings = await get_auto_intro_settings(session)
+            engine.update_auto_intro_settings(auto_intro_settings.model_dump())
+            logger.info("Loaded auto-intro settings from database into engine")
             
             from app.api.settings import get_icecast_settings
             icecast_settings = await get_icecast_settings(session)
             engine.icecast_client.update_settings(icecast_settings.model_dump())
             logger.info("Loaded icecast settings from database into engine")
+
+            # Load Multi-Encoder destinations and HLS config from database
+            try:
+                from app.models.models import BroadcastEncoderDB, AppSetting
+                from app.services.encoder_manager import get_encoder_manager
+                from app.services.hls_streamer import get_hls_streamer
+                import json as _json
+
+                enc_res = await session.execute(select(BroadcastEncoderDB))
+                enc_mgr = get_encoder_manager()
+                for enc in enc_res.scalars().all():
+                    enc_mgr.sync_encoder(enc.id, {
+                        "name": enc.name,
+                        "protocol": enc.protocol,
+                        "host": enc.host,
+                        "port": enc.port,
+                        "mount": enc.mount,
+                        "password": enc.password,
+                        "codec": enc.codec,
+                        "bitrate": enc.bitrate,
+                        "metadata_template": enc.metadata_template,
+                        "enabled": enc.enabled,
+                    })
+
+                hls_res = await session.execute(select(AppSetting).where(AppSetting.key == "hls_config"))
+                hls_setting = hls_res.scalar_one_or_none()
+                if hls_setting and hls_setting.value:
+                    get_hls_streamer().update_settings(_json.loads(hls_setting.value))
+            except Exception as e:
+                logger.warning(f"Could not load multi-encoder or HLS config on startup: {e}")
             
             # Load volume from database and apply to engine
             from app.api.settings import get_volume_settings
@@ -324,6 +359,15 @@ async def lifespan(app: FastAPI):
             await icecast_stats_task
         except asyncio.CancelledError:
             pass
+
+    # Stop Multi-Encoder and HLS workers cleanly
+    try:
+        from app.services.encoder_manager import get_encoder_manager
+        from app.services.hls_streamer import get_hls_streamer
+        get_encoder_manager().stop_all()
+        get_hls_streamer().stop()
+    except Exception as e:
+        logger.error(f"Error stopping broadcast workers: {e}")
 
     # Stop Royalty Logger
     try:

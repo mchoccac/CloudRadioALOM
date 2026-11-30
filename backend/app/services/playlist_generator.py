@@ -13,6 +13,22 @@ from app.redis_client import get_redis
 logger = logging.getLogger(__name__)
 
 
+ROTATION_TIER_MULTIPLIERS = {
+    "power": 3.0,
+    "recurrent": 2.0,
+    "standard": 1.5,
+    "gold": 1.0,
+}
+
+
+def compute_effective_weight(track: Any) -> float:
+    """Compute effective selection weight combining track weight and rotation tier."""
+    base = max(1, int(getattr(track, "weight", 100) or 100))
+    tier = str(getattr(track, "rotation_tier", "standard") or "standard").lower()
+    mult = ROTATION_TIER_MULTIPLIERS.get(tier, 1.5)
+    return base * mult
+
+
 class PlaylistGeneratorPro:
     """
     Intelligent Auto-DJ that selects tracks based on:
@@ -264,7 +280,7 @@ class PlaylistGeneratorPro:
 
         # Weighted selection among coldest eligible candidates (top 15)
         cold_pool = pool[:15]
-        weights = [max(1, int(getattr(t, "weight", 100) or 100)) for t in cold_pool]
+        weights = [compute_effective_weight(t) for t in cold_pool]
         selected_track = random.choices(cold_pool, weights=weights, k=1)[0]
 
         selected_track.last_played = now

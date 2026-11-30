@@ -1,0 +1,23 @@
+# Caddy Reverse Proxy for Cloud Radio ALOM — Let's Encrypt DNS-01 (Cloudflare)
+# Issues public SSL certificates via Cloudflare DNS-01 without opening router ports.
+{$RADIO_DOMAIN} {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+
+	handle /ws/* {
+		reverse_proxy backend:8000
+	}
+
+	handle /live* {
+		reverse_proxy icecast:8000
+	}
+
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

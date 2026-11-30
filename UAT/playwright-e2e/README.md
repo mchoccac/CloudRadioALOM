@@ -58,16 +58,7 @@ docker compose --profile e2e run --rm playwright-tests --grep "Lock Screen"
 
 ## 4. Test Suite Inventory
 
-| Spec File | Coverage |
-|---|---|
-| `tests/01-auth-and-lock.spec.ts` | Invalid login rejection, admin login, reload session persistence, Lock Screen, PIN `1234` unlock, password unlock, logout |
-| `tests/02-studio-layout-and-ws.spec.ts` | 3-panel studio layout, `/ws/status` `CONNECTED` indicator, left/center tab switching, zero page errors |
-| `tests/03-playback-and-queue.spec.ts` | Transport controls (`Play`, `Pause`, `Stop`, `Next`, `Prev`), `/api/status`, queue clear & `/api/queue` |
-| `tests/04-library-and-playlists.spec.ts` | Music Library tab & `/api/library/tracks`, Saved Playlists create/list/delete lifecycle |
-| `tests/05-cartwall-voicetrack-teaser.spec.ts` | Cart Wall rendering, Voice Tracks & Teaser tabs, authenticated API checks |
-| `tests/06-scheduler.spec.ts` | Scheduler event create, UI visibility, update, and cleanup |
-| `tests/07-settings-and-admin.spec.ts` | Admin Panel user list + all 14 Settings drawer panels without 5xx or JS errors |
-| `tests/08-security-regression.spec.ts` | Health check & security regression checks (Path Traversal, `/api/auth/me` 401, refresh token rejection) |
+See the complete, up-to-date test coverage inventory in [`UAT/README.md`](../README.md).
 
 ---
 

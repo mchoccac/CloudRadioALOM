@@ -19,6 +19,8 @@ export function LibrarySettingsPanel({ onClose }: Props) {
   const [lufsStatusMessage, setLufsStatusMessage] = useState<string | null>(null);
   const [lufsProgress, setLufsProgress] = useState<{ total: number; analyzed: number } | null>(null);
   const [maxWorkers, setMaxWorkers] = useState(4);
+  const [isBpmScanning, setIsBpmScanning] = useState(false);
+  const [bpmProgress, setBpmProgress] = useState<{ total: number; analyzed: number } | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -86,14 +88,30 @@ export function LibrarySettingsPanel({ onClose }: Props) {
       }
     };
     
+    const fetchBpmStatus = async () => {
+      try {
+        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const res = await fetch(`${apiBase}/api/library/scan-bpm/status`);
+        if (res.ok) {
+          const data = await res.json();
+          setIsBpmScanning(Boolean(data.is_scanning));
+          if (data.total > 0) {
+            setBpmProgress({ total: data.total, analyzed: data.analyzed });
+          }
+        }
+      } catch {}
+    };
+
     fetchStatus();
     fetchLufsStatus();
+    fetchBpmStatus();
     fetchNormalization();
-    
+
     // Poll status while scanning
     const interval = setInterval(() => {
       fetchStatus();
       fetchLufsStatus();
+      fetchBpmStatus();
     }, 3000);
     return () => clearInterval(interval);
   }, []);
@@ -407,6 +425,41 @@ export function LibrarySettingsPanel({ onClose }: Props) {
                   {dict.settingsLibrary.saveLufs}
                 </button>
               </div>
+            </div>
+            <div className="flex flex-col gap-2 pt-2 border-t border-studio-border">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h4 className="font-medium text-studio-text text-sm">{dict.settingsLibrary.scanBpmTitle}</h4>
+                  <p className="text-xs text-studio-text-dim mt-0.5">{dict.settingsLibrary.scanBpmDesc}</p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="scan-bpm-btn"
+                  disabled={isBpmScanning}
+                  onClick={async () => {
+                    const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+                    const res = await fetch(`${apiBase}/api/library/scan-bpm`, { method: 'POST' });
+                    if (res.ok) setIsBpmScanning(true);
+                  }}
+                  className="shrink-0 px-4 py-2 rounded-lg font-medium text-xs bg-studio-accent text-white hover:bg-studio-accent/90 disabled:opacity-50"
+                >
+                  {isBpmScanning ? dict.settingsLibrary.scanningBpm : dict.settingsLibrary.scanBpmBtn}
+                </button>
+              </div>
+              {bpmProgress && bpmProgress.total > 0 && (
+                <div className="flex flex-col gap-1">
+                  <div className="flex justify-between text-xs text-studio-text-dim">
+                    <span>{bpmProgress.analyzed} / {bpmProgress.total}</span>
+                    <span>{Math.round((bpmProgress.analyzed / bpmProgress.total) * 100)}%</span>
+                  </div>
+                  <div className="w-full h-1.5 bg-studio-surface-2 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-studio-accent rounded-full transition-all"
+                      style={{ width: `${(bpmProgress.analyzed / bpmProgress.total) * 100}%` }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

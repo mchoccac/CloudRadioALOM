@@ -586,12 +586,14 @@ class RadioScheduler:
                     engine.play_cart(event.intro_file)
 
                 if event.overlay:
-                    # Play as overlay (cart) - mixes over current audio
+                    # Play as overlay (cart) - mixes over current audio with smooth ducking
                     logger.info(f"Playing overlay: {event.filename}")
+                    duck_vol = event.playlist_volume if event.playlist_volume is not None else 0.25
                     engine.play_cart(
                         event.filename,
-                        duck_volume=event.playlist_volume,
-                        pause_playlist=event.pause_playlist
+                        duck_volume=duck_vol,
+                        pause_playlist=event.pause_playlist,
+                        fade_duration_ms=300,
                     )
                 else:
                     # Add to queue and play

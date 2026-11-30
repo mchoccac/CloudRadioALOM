@@ -892,3 +892,60 @@ async def rss_fetcher_worker():
         except Exception as e:
             logger.error(f"Error en RSS Fetcher worker: {e}")
             await asyncio.sleep(WORKER_POLL_INTERVAL_SEC)
+
+
+def parse_text_headlines_from_xml(xml_text: str, max_items: int = 3) -> list[str]:
+    """Parse headlines from an RSS 2.0 or Atom XML feed (text-only feeds supported)."""
+    import html
+    import re
+    import xml.etree.ElementTree as ET
+
+    if not xml_text or not xml_text.strip():
+        return []
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+
+    def _clean(raw: Optional[str]) -> str:
+        if not raw:
+            return ""
+        text = html.unescape(re.sub(r"<[^>]+>", " ", raw))
+        return re.sub(r"\s+", " ", text).strip()
+
+    headlines: list[str] = []
+    # RSS 2.0: channel/item/title
+    for item in root.findall(".//channel/item"):
+        t_el = item.find("title")
+        t = _clean("".join(t_el.itertext()) if t_el is not None else "")
+        if t:
+            headlines.append(t)
+        if len(headlines) >= max_items:
+            return headlines
+
+    # Atom: entry/title (with or without namespace)
+    atom_ns = "{http://www.w3.org/2005/Atom}"
+    entries = root.findall(f".//{atom_ns}entry") or root.findall(".//entry")
+    for entry in entries:
+        t_el = entry.find(f"{atom_ns}title")
+        if t_el is None:
+            t_el = entry.find("title")
+        t = _clean("".join(t_el.itertext()) if t_el is not None else "")
+        if t:
+            headlines.append(t)
+        if len(headlines) >= max_items:
+            break
+    return headlines
+
+
+async def fetch_text_headlines(feed_url: str, max_items: int = 3) -> list[str]:
+    """Fetch and parse headlines from a text RSS/Atom feed with anti-SSRF protection."""
+    import httpx
+    from app.api.rss import _validate_rss_url_safe
+
+    _validate_rss_url_safe(feed_url)
+    timeout = httpx.Timeout(connect=10.0, read=20.0, write=10.0, pool=5.0)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        resp = await client.get(feed_url, headers={"User-Agent": "CloudRadioALOM/2.3"})
+        resp.raise_for_status()
+        return parse_text_headlines_from_xml(resp.text, max_items=max_items)

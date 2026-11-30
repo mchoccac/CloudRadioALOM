@@ -12,6 +12,7 @@ Inspired by ALOM Music Library functionality:
 - Can be scheduled via the scheduler system
 """
 
+import hashlib
 import logging
 import mimetypes
 import os
@@ -93,6 +94,15 @@ def detect_cue_points(filepath: str, threshold_db: float = -45.0) -> tuple[int, 
     except Exception as e:
         logger.debug(f"Auto-trim failed for {filepath}: {e}")
         return 0, -1
+
+
+def compute_file_hash(filepath: str) -> str:
+    """Compute SHA-256 hex digest of a file using 64KB streaming chunks."""
+    h = hashlib.sha256()
+    with open(filepath, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 class LibraryScanner:
@@ -211,6 +221,13 @@ class LibraryScanner:
             metadata["cue_in_ms"] = cue_in_ms
             metadata["cue_out_ms"] = cue_out_ms
             metadata["silence_trimmed"] = True
+
+        # Incremental SHA-256: compute ONLY for new tracks or tracks missing file_hash
+        if not existing or not getattr(existing, "file_hash", None):
+            try:
+                metadata["file_hash"] = await asyncio.to_thread(compute_file_hash, abs_path)
+            except Exception as e:
+                logger.debug(f"Could not hash {abs_path}: {e}")
 
         if existing:
             # Update existing entry

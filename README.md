@@ -12,7 +12,7 @@
 [![PyAV](https://img.shields.io/badge/PyAV-13-9C27B0?logo=ffmpeg&logoColor=white)](https://pyav.org)
 [![License](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
-Web-based radio automation software inspired by ALOM.
+Cloud-native web-based radio automation software.
 
 ---
 
@@ -41,7 +41,8 @@ Web-based radio automation software inspired by ALOM.
 | **React** | 18 | UI components |
 | **TypeScript** | 5 | Static typing |
 | **Tailwind CSS** | 3 | Utility-first CSS |
-| **Web Audio API** | — | PCM audio streaming via WebSocket |
+| **Web Audio API** | — | PCM audio streaming via WebSocket + `setSinkId` Main/PFL routing |
+| **hls.js** | 1.5+ | Low-latency HLS (`.m3u8`) playback with Icecast fallback in `/embed` |
 | **Framer Motion** | 11+ | Animations (VU meter, transitions) |
 | **Lucide React** | — | SVG icons |
 | **@dnd-kit** | 6 | Drag & drop (queue reordering) |
@@ -52,6 +53,7 @@ Web-based radio automation software inspired by ALOM.
 | **Docker / Docker Compose** | Containers and orchestration |
 | **PostgreSQL 16** | Primary database |
 | **Redis 7** | Cache, queues, Pub/Sub |
+| **Caddy 2** | Optional HTTPS/WSS reverse proxy (`--profile proxy`) |
 | **ALSA / PulseAudio** | Host audio (optional) |
 
 ---
@@ -61,60 +63,55 @@ Web-based radio automation software inspired by ALOM.
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────┐
 │                              Frontend (Next.js 14)                                       │
-│  ┌──────────┐  ┌──────────────┐  ┌──────────┐  ┌───────────┐  ┌──────────────────┐      │
-│  │Cart Wall │  │ Now Playing  │  │Scheduler │  │  Library  │  │  Auth / Lock     │      │
-│  │(Jingles) │  │ + Playlist   │  │(Events)  │  │  Manager  │  │  Screen / Login  │      │
-│  └──────────┘  └──────────────┘  └──────────┘  └───────────┘  └──────────────────┘      │
-│       │               │               │              │                │                 │
-│       └───────────────┼───────────────┴──────────────┘────────────────┘                 │
+│  ┌──────────┐  ┌──────────────┐  ┌──────────┐  ┌───────────┐  ┌───────────────────────┐ │
+│  │Cart Wall │  │ Now Playing  │  │Scheduler │  │  Library  │  │ Auth / Lock / /embed  │ │
+│  │& AUX 1/2 │  │ + Segue/Queue│  │(Events)  │  │+ Duplicates│  │ (hls.js + Requests)   │ │
+│  └──────────┘  └──────────────┘  └──────────┘  └───────────┘  └───────────────────────┘ │
+│       │               │               │              │                     │            │
+│       └───────────────┼───────────────┴──────────────┘─────────────────────┘            │
 │                       │                                                                  │
-│           ┌───────────┴──────────── WebSockets ──────────────────────────┐              │
-│           │  /ws/status (JSON 10Hz)  │  /ws/audio (binary PCM)          │              │
-│           │  /ws/mic (browser PCM)                                       │              │
+│           ┌───────────┴──────────── WebSockets & Audio Routing ──────────┐              │
+│           │  /ws/status (JSON 10Hz)  │  /ws/audio (PCM + setSinkId Main) │              │
+│           │  /ws/mic (browser PCM)   │  HTTP Range PFL (+ setSinkId PFL) │              │
 │           └──────────────────────────┬───────────────────────────────────┘              │
 │                                      │                                                   │
 ├──────────────────────────────────────┼───────────────────────────────────────────────────┤
 │                    Backend (FastAPI)  │                                                   │
 │  ┌────────────────────────────────────┴──────────────────────────────────────────────┐  │
 │  │                           RadioEngine (PyAV + NumPy)                              │  │
-│  │  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────────────┐       │  │
-│  │  │PyAV      │ │NumPy     │ │ DSP FX   │ │Silence & │ │  Mic Mixer      │       │  │
-│  │  │Decoders  │ │Mixer     │ │(EQ,Comp, │ │DTMF Det. │ │  (Browser Mic)  │       │  │
-│  │  │(Cue In)  │ │Crossfade │ │Multiband │ │          │ │                 │       │  │
-│  │  └──────────┘ └──────────┘ │Limiter)  │ └──────────┘ └──────────────────┘       │  │
-│  │                            └──────────┘                                         │  │
-│  └──────────────────────────────────────────────────────────────────────────────────┘  │
-│       ▲                    ▲                    ▲                    ▲                   │
-│       │ Pub/Sub (10Hz)     │ REST API           │ RPUSH/LPOP         │ dtmf:match        │
-│       │                    │                    │                    │ dtmf:register     │
-│       │                    │                    │                    │ dtmf:unregister   │
-│  ┌────┴────────────┐  ┌───┴──────────────┐  ┌──┴──────────────┐  ┌──┴──────────────┐  │
-│  │  Redis (Cache)  │  │  FastAPI Routes  │  │  PostgreSQL DB  │  │  DTMF Manager   │  │
-│  │  • Queue (List) │  │  • /api/*        │  │  • Library      │  │  ┌────────────┐ │  │
-│  │  • PubSub       │  │  • /api/auth/*   │  │  • Playlists    │  │  │DTMFDetector│ │  │
-│  │  • Status       │  │  • /api/users/*  │  │  • Scheduler    │  │  │(Goertzel)  │ │  │
-│  │                 │  │  • /api/settings │  │  • Cart Wall    │  │  └────────────┘ │  │
-│  │                 │  │  • /api/library  │  │  • Users/Auth   │  │  ┌────────────┐ │  │
-│  │                 │  │  • /api/playlists│  │  • Settings     │  │  │AudioLine   │ │  │
-│  │                 │  │  • /api/cartwall │  │  • Logs         │  │  │Input       │ │  │
-│  │                 │  │  • /api/scheduler│  │  • Royalty Logs │  │  │(Remote     │ │  │
-│  │                 │  │  • /api/fx       │  │  • RSS Feeds    │  │  │ Stream)    │ │  │
-│  │                 │  │  • /api/auto-dj  │  │  • FormatClocks │  │  └────────────┘ │  │
-│  │                 │  │  • /api/ads      │  │  • Ad Campaigns │  └─────────────────┘  │
-│  │                 │  │  • /api/metadata │  │  • Cue Points   │                        │
-│  │                 │  │  • /api/public/* │  └─────────────────┘  ┌──────────────────┐  │
-│  │                 │  │  • /api/archive  │                       │Webhook Dispatcher│  │
-│  │                 │  │  • /api/reports  │                       │(Async HTTPX +    │  │
-│  │                 │  │  • /api/rss      │                       │ Anti-SSRF)       │  │
-│  │                 │  └─────────────────┘                        └──────────────────┘  │
-│  └─────────────────┘                                                                   │
-│                                                                                        │
+│  │  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌─────────────────────────┐ │  │
+│  │  │PyAV      │ │NumPy     │ │ DSP FX   │ │Silence & │ │ Mic Mixer + Loop Bed    │ │  │
+│  │  │Decoders  │ │Mixer +   │ │(EQ,Comp, │ │DTMF Det. │ │ Auto Intro (intro_ms)   │ │  │
+│  │  │(Cue In)  │ │Crossfade │ │Multiband │ │          │ │ AUX 1/2 Overlay Decks   │ │  │
+│  │  └──────────┘ └──────────┘ │Limiter)  │ └──────────┘ └─────────────────────────┘ │  │
+│  │                            └──────────┘                                           │  │
+│  └──────┬──────────────────────┬───────────────────────┬─────────────────────────────┘  │
+│         │                      │                       │ (Non-blocking PCM fan-out)     │
+│         │                      │                       ▼                                │
+│         │                      │       ┌───────────────────────────────────────────────┐│
+│         │                      │       │ Broadcast Outputs (Background Workers)        ││
+│         │                      │       │ • MultiEncoderManager (N Icecast/Shoutcast)   ││
+│         │                      │       │ • HLSStreamer (.m3u8 + .ts, zero-CPU if off)  ││
+│         │                      │       └───────────────────────────────────────────────┘│
+│         ▲                      ▲                       ▲                       ▲        │
+│         │ Pub/Sub (10Hz)       │ REST API              │ RPUSH/LPOP            │ dtmf   │
+│  ┌──────┴──────────┐  ┌────────┴─────────┐  ┌──────────┴─────────┐  ┌──────────┴──────┐ │
+│  │  Redis (Cache)  │  │  FastAPI Routes  │  │   PostgreSQL DB    │  │  DTMF Manager   │ │
+│  │  • Queue (List) │  │  • /api/*        │  │  • Library + BPM   │  │  • Goertzel Det.│ │
+│  │  • PubSub       │  │  • /api/encoders │  │  • SHA-256 Hashes  │  │  • AudioLineIn  │ │
+│  │  • Status       │  │  • /api/stream/  │  │  • Smart Playlists │  └─────────────────┘ │
+│  └─────────────────┘  │    hls/*         │  │  • BroadcastEnc.   │  ┌─────────────────┐ │
+│                       │  • /api/aux/*    │  │  • SongRequests    │  │Webhook / RDS /  │ │
+│                       │  • /api/requests │  │  • AuditLogs       │  │TuneIn Dispatcher│ │
+│                       │  • /api/audit-   │  │  • Ad Campaigns    │  │(Anti-SSRF)      │ │
+│                       │    logs & metrics│  │  • FormatClocks    │  └─────────────────┘ │
+│                       └──────────────────┘  └────────────────────┘                      │
+│                                                                                          │
 │  ┌──────────────────────────────────────────────────────────────────────────────────┐  │
-│  │  RSS Fetcher Worker (asyncio)                                                    │  │
-│  │  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌────────────────────┐  │  │
-│  │  │ HTTPX Async  │→│ XML Parser   │→│ Streaming    │→│ Index in Library   │  │  │
-│  │  │ (fetch feed) │  │ (ElementTree)│  │ Download     │  │ + Scheduler        │  │  │
-│  │  └──────────────┘  └──────────────┘  └──────────────┘  └────────────────────┘  │  │
+│  │  Background Workers (asyncio / ThreadPoolExecutor)                               │  │
+│  │  • RSS Fetcher (Audio Enclosures + Text Headlines → Piper TTS Bulletins)         │  │
+│  │  • BPMScanner & LUFSScanner (ThreadPoolExecutor off-loop)                        │  │
+│  │  • Auto-DJ Pro (Format Clocks + Power/Recurrent/Gold + Anti-Repeat)              │  │
 │  └──────────────────────────────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -139,20 +136,20 @@ MP3/FLAC/WAV/OGG File
          ▼
   ┌─────────────┐
   │  NumPy      │  Crossfading (fade in/out, cue_in_ms, mix_out_ms, cue_out_ms)
-  │  Crossfade  │  Voice Track mixing & Gain (FileType)
+  │  Crossfade  │  Auto Intro (intro_ms) · Scheduler Overlay · AUX 1/2 · Voice Track
   └──────┬──────┘
          │
          ▼
   ┌─────────────┐
   │  DSP FX     │  • Parametric EQ (10-band biquad)
   │  Pipeline   │  • Broadband Compressor & 3-Band LR4 Multiband Broadcast (FM Presets)
-         │        │  • Soft Limiter (tanh ceiling) & AutoAmp (EBU R128)
+  │             │  • Soft Limiter (tanh ceiling) & AutoAmp (EBU R128)
   └──────┬──────┘
          │
          ▼
   ┌─────────────┐
   │  Mic Mixer  │  Browser microphone mixing (WebSocket /ws/mic)
-  │  (Ducking)  │  Automatic ducking when microphone is active
+  │  & Loop Bed │  Automatic ducking + looping Bed music with smooth fade-out
   └──────┬──────┘
          │
          ▼
@@ -161,14 +158,16 @@ MP3/FLAC/WAV/OGG File
   │  Detector   │
   └──────┬──────┘
          │
-         ├───► ┌─────────────┐
-         │     │  Icecast    │  AAC/MP3 streaming to external Icecast/Shoutcast server
-         │     │  Client     │
-         │     └─────────────┘
+         ├───► ┌──────────────────────┐
+         │     │ MultiEncoderManager  │  N parallel Icecast/Shoutcast streams (MP3/AAC/OGG)
+         │     └──────────────────────┘
+         ├───► ┌──────────────────────┐
+         │     │ HLSStreamer          │  Low-latency .m3u8 + .ts (/api/stream/hls/*) → /embed
+         │     └──────────────────────┘
          ▼
   ┌─────────────┐
   │  PCM Stream │  S16LE 44100Hz stereo streaming via WebSocket /ws/audio
-  │  WebSocket  │  → Web Audio API in browser
+  │  WebSocket  │  → Web Audio API + setSinkId Main/PFL routing in browser
   └─────────────┘
 ```
 
@@ -452,10 +451,14 @@ Available variables:
 | `ICECAST_ADMIN_USERNAME`| `admin` | Icecast web admin username |
 | `TTS_VOICE` | `es_ES-carlfm-x_low` | Active Piper TTS voice model |
 | `JWT_SECRET` | `change-me-in-production` | Secret key for signing JWT access and refresh tokens |
+| `RADIO_DOMAIN` | `radio.local` | Domain name for optional Caddy HTTPS/WSS reverse proxy (`--profile proxy` / `--profile proxy-dns`) |
+| `CF_API_TOKEN` | — | Cloudflare API token with DNS:Edit permission for Let's Encrypt DNS-01 (`--profile proxy-dns`) |
 | `E2E_BASE_URL` | `http://localhost:3000` | Frontend URL for Playwright E2E tests in Docker |
 | `E2E_API_URL` | `http://localhost:8000` | Backend URL for Playwright E2E tests in Docker |
 
 ### 2. Build Docker Images
+
+`docker compose up -d --build` builds the `backend` and `frontend` images automatically. You can also build them manually if needed:
 
 ```bash
 # Backend
@@ -470,11 +473,11 @@ docker build --no-cache --pull -t cloud-radio-alom-backend:v1.0.0 ./backend && d
 
 ### 3. Create Required Directories & Permissions
 
-Before starting containers with Docker Compose, create the persistent volume directories and assign permissions:
+Before starting containers with Docker Compose, create the persistent volume directories and assign write permissions where required:
 
 ```bash
 mkdir -p audio archive tts_models redis_data pgdata
-chmod 777 -R audio archive tts_models redis_data pgdata
+chmod 777 -R audio archive tts_models
 ```
 
 **Directory purposes:**
@@ -482,10 +485,10 @@ chmod 777 -R audio archive tts_models redis_data pgdata
 - `archive/`: Automatic stream recordings and generated podcasts.
 - `tts_models/`: Piper TTS ONNX voice models (`.onnx` and `.onnx.json`).
 - `redis_data/`: Redis queue and state persistence (`appendonly.aof`).
-- `pgdata/`: PostgreSQL database persistence.
+- `pgdata/`: PostgreSQL database persistence (managed by the Postgres container; do not apply `chmod 777`).
 
 > [!NOTE]
-> If you have an external music library on disk (such as `/media/BACKUP/...`), adjust the `/musica:ro` volume path in `docker-compose.yml` for your environment, or comment it out if you only use `./audio`.
+> If you have an external music library on disk, set `EXTRA_MUSIC_DIR` in `.env` and uncomment the `/musica:ro` volume mount under `backend` in `docker-compose.yml`.
 
 To add music files to the library:
 
@@ -496,8 +499,24 @@ cp /path/to/your/files/*.mp3 audio/
 ### 4. Start the System
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
+
+To enable the optional **Caddy HTTPS/WSS reverse proxy** (required for browser microphone `/ws/mic` and Web MIDI on non-localhost domains; routes `/api/*`, `/ws/*`, `/live*`, and frontend under one HTTPS origin):
+
+- **Local LAN mode (`tls internal`):**
+  ```bash
+  # Set RADIO_DOMAIN=radio.local in .env, then:
+  docker compose --profile proxy up -d
+
+  # Trust Caddy's local root CA on Linux:
+  sudo cp ./caddy/caddy_data/caddy/pki/authorities/local/root.crt /usr/local/share/ca-certificates/caddy-radio-local.crt && sudo update-ca-certificates
+  ```
+- **Real domain / LAN with Cloudflare SSL (`DNS-01`):**
+  ```bash
+  # Set RADIO_DOMAIN=radio.yourdomain.com and CF_API_TOKEN=... in .env, then:
+  docker compose --profile proxy-dns up -d --build
+  ```
 
 - **Frontend:** http://localhost:3000
 - **Backend API:** http://localhost:8000
@@ -519,7 +538,7 @@ On first startup, a default administrator account is created automatically:
 ## REST API
 
 > [!NOTE]
-> **Authentication Required:** All business endpoints require an `Authorization: Bearer <access_token>` header (plus module-specific permissions). Only `/api/auth/login`, `/api/auth/refresh`, `/api/auth/status`, `/api/status`, `/api/health`, and `/` are public. You can test the entire API interactively from **Swagger UI** (`http://localhost:8000/docs`) using the **Authorize** button.
+> **Authentication Required:** All business endpoints require an `Authorization: Bearer <access_token>` header (plus module-specific permissions). Public endpoints are limited to `/api/auth/login`, `/api/auth/refresh`, `/api/auth/status`, `/api/status`, `/api/health`, `/api/metrics`, `/api/public/*`, `/api/stream/hls/*`, `POST /api/requests` (rate-limited), and `/`. You can test the entire API interactively from **Swagger UI** (`http://localhost:8000/docs`) using the **Authorize** button.
 
 ### Playback
 
@@ -541,6 +560,8 @@ On first startup, a default administrator account is created automatically:
 |---|---|---|
 | `/api/add_to_queue` | POST | Add track to queue |
 | `/api/queue` | GET | Get playback queue |
+| `/api/queue/batch-add` | POST | Batch add multiple tracks to queue |
+| `/api/queue/shuffle` | POST | Shuffle current playback queue |
 | `/api/queue/{index}` | DELETE | Remove track from queue by index |
 | `/api/queue/reorder` | POST | Reorder queue (drag & drop) |
 | `/api/queue/clear` | POST | Clear entire queue |
@@ -558,6 +579,9 @@ On first startup, a default administrator account is created automatically:
 | `/api/library/scan/paths` | POST | Save scan paths |
 | `/api/library/scan-lufs` | POST | Scan and compute LUFS for all tracks |
 | `/api/library/scan-lufs/status` | GET | Get LUFS scan status |
+| `/api/library/scan-bpm` | POST | Trigger background BPM detection for unanalyzed tracks |
+| `/api/library/scan-bpm/status` | GET | Get background BPM scan progress |
+| `/api/library/duplicates` | GET | Detect exact (`file_hash`) and similar (`artist + title`) duplicates |
 | `/api/library/tracks` | GET | Get library tracks (pagination, search, filters) |
 | `/api/library/tracks/{id}` | GET | Get track details |
 | `/api/library/tracks/{id}` | PUT | Update track metadata |
@@ -592,6 +616,7 @@ On first startup, a default administrator account is created automatically:
 | `/api/scheduler/{event_id}` | PUT | Update an event |
 | `/api/scheduler/{event_id}` | DELETE | Delete an event |
 | `/api/scheduler/{event_id}/play-now` | POST | Execute an event immediately |
+| `/api/scheduler/reorder` | POST | Reorder scheduler events priority |
 
 > **DTMF Events:** `dtmf`-type events are automatically registered in `DTMFManager` via Redis Pub/Sub. When the detector matches the expected sequence in incoming audio, the Scheduler receives the notification and executes the associated event (play local file, switch to remote stream, etc.).
 
@@ -601,6 +626,8 @@ On first startup, a default administrator account is created automatically:
 |---|---|---|
 | `/api/playlists` | GET | Get all saved playlists |
 | `/api/playlists` | POST | Create a new playlist |
+| `/api/playlists/smart` | POST | Create a dynamic rule-based Smart Playlist |
+| `/api/playlists/{playlist_id}/evaluate` | GET | Evaluate a Smart Playlist and list matching tracks |
 | `/api/playlists/{playlist_id}` | GET | Get playlist details |
 | `/api/playlists/{playlist_id}` | PUT | Update a playlist |
 | `/api/playlists/{playlist_id}` | DELETE | Delete a playlist |
@@ -678,6 +705,8 @@ On first startup, a default administrator account is created automatically:
 | `/api/settings/archive-bitrate` | PUT | Update recording bitrate |
 | `/api/settings/file-types/{file_type_id}` | GET | Get a specific file type |
 | `/api/settings/file-types/{file_type_id}` | PUT | Update a file type (gain, fade, color) |
+| `/api/settings/controllers` | GET / PUT | Get or update Studio Controller (MIDI / keyboard) mappings |
+| `/api/settings/auto-intro` | GET / PUT | Get or update Auto Intro sweeper overlay settings |
 
 ### DSP / FX
 
@@ -716,15 +745,17 @@ On first startup, a default administrator account is created automatically:
 | `/api/users/{user_id}` | PUT | Update a user |
 | `/api/users/{user_id}` | DELETE | Delete a user |
 
-### Stream Recordings
+### Stream Recordings & Cloud Backup
 
 | Endpoint | Method | Description |
 |---|---|---|
 | `/api/archive/files` | GET | List stream recordings |
 | `/api/archive/download/{filename}` | GET | Download a recording |
 | `/api/archive/toggle` | POST | Start/stop recording |
+| `/api/archive/cloud-status` | GET | Check S3/MinIO cloud backup configuration status |
+| `/api/archive/cloud-sync` | POST | Sync local archive recordings to S3/MinIO |
 
-### Voice Tracking
+### Voice Tracking & Segue Editor
 
 | Endpoint | Method | Description |
 |---|---|---|
@@ -733,20 +764,24 @@ On first startup, a default administrator account is created automatically:
 | `/api/voicetrack/{id}` | DELETE | Delete a voice track |
 | `/api/voicetrack/{id}/audio` | GET | Download or play voice track audio |
 | `/api/voicetrack/{id}` | PUT | Update voice track metadata |
+| `/api/voicetrack/segue/{queue_index}` | GET | Get segue/crossfade parameters for a queue position |
+| `/api/voicetrack/segue` | POST | Save segue/crossfade parameters between adjacent tracks |
 | `/api/waveform` | GET | Generate or fetch waveform peak data |
 
-### TTS (Time & Temperature Announcer)
+### TTS (Time, Temperature & Bulletins)
 
 | Endpoint | Method | Description |
 |---|---|---|
 | `/api/tts/config` | GET | Get Time & Temperature announcer settings |
 | `/api/tts/config` | PUT | Update announcer settings |
 | `/api/tts/trigger` | POST | Trigger announcement manually (test) |
+| `/api/tts/bulletin/preview` | POST | Preview a TTS news/weather bulletin |
+| `/api/tts/bulletin/trigger` | POST | Trigger a TTS bulletin on air |
 | `/api/tts/voices` | GET | List installed and available TTS voices |
 | `/api/tts/voices/install` | POST | Install a TTS voice (query param: `voice`) |
 | `/api/tts/voices/{voice}` | DELETE | Remove an installed TTS voice |
 
-### Reports & Audit
+### Reports, Telemetry & Audit
 
 | Endpoint | Method | Description |
 |---|---|---|
@@ -754,6 +789,7 @@ On first startup, a default administrator account is created automatically:
 | `/api/reports/stats` | GET | Get statistics and audit data |
 | `/api/reports/royalty` | GET | List royalty playback logs |
 | `/api/reports/royalty/export` | GET | Export royalty report in CSV/XML/JSON |
+| `/api/reports/audience` | GET | Get audience listener telemetry & Icecast stats |
 
 ### RSS & Podcasts
 
@@ -765,14 +801,43 @@ On first startup, a default administrator account is created automatically:
 | `/api/rss/{id}` | DELETE | Delete an RSS feed |
 | `/api/rss/{id}/check-now` | POST | Force immediate feed check/download |
 
-### External Metadata Webhooks & Public Widgets
+### External Metadata Webhooks, Broadcast Outputs & Public Widgets
 
 | Endpoint | Method | Description |
 |---|---|---|
+| `/api/metadata/broadcast-outputs` | GET / PUT | Get or update TuneIn AIR & RDS (TCP/UDP) metadata outputs |
 | `/api/metadata/webhooks` | GET / PUT | Get or update webhook config (anti-SSRF validated) |
 | `/api/metadata/webhooks/test` | POST | Send a test Now Playing webhook payload |
-| `/api/public/now-playing` | GET | Public read-only Now Playing metadata widget endpoint |
+| `/api/public/now-playing` | GET | Public read-only Now Playing metadata widget endpoint (with `stream_urls`) |
 | `/api/public/history` | GET | Public read-only recent playback history endpoint |
+| `/api/public/catalog` | GET | Public read-only searchable music catalog for the `/embed` request widget |
+
+### Broadcast Pro (Multi-Encoder, HLS, AUX Players, Song Requests & Audit Log)
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/encoders` | GET / POST | List or create Icecast/Shoutcast broadcast encoders |
+| `/api/encoders/{encoder_id}` | PUT / DELETE | Update or delete a broadcast encoder |
+| `/api/encoders/{encoder_id}/toggle` | POST | Enable or disable an encoder destination |
+| `/api/settings/hls` | GET / PUT | Get or update HLS output settings |
+| `/api/stream/hls/index.m3u8` | GET | Public HLS live playlist |
+| `/api/stream/hls/{segment_name}` | GET | Public HLS MPEG-TS segment |
+| `/api/aux/status` | GET | Get status of AUX players |
+| `/api/aux/{slot}/play` | POST | Play an audio file in an AUX player slot |
+| `/api/aux/{slot}/stop` | POST | Stop an AUX player slot |
+| `/api/aux/{slot}/volume` | PUT | Set AUX player slot volume |
+| `/api/requests` | POST / GET | Submit a listener song request (public, rate-limited) or list requests |
+| `/api/requests/{req_id}/approve` | POST | Approve a song request and enqueue it |
+| `/api/requests/{req_id}/reject` | POST | Reject a song request |
+| `/api/audit-logs` | GET | List system audit log entries |
+| `/api/audit-logs/export` | GET | Export audit logs as CSV |
+
+### Observability & Metrics
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/metrics` | GET | Prometheus text exposition metrics |
+| `/api/metrics/json` | GET | Authenticated JSON telemetry summary |
 
 ### Health
 
@@ -930,20 +995,30 @@ The browser sends binary PCM chunks, and the server mixes them into the main out
 - **Advanced Scheduler Commands & Batch Tools** (`enable_autodj`, `disable_autodj`, `start_relay`, `stop_relay`, `play_random_category`, `scan_library`, plus multi-select batch Auto-Trim and metadata updates)
 - **External Metadata Webhooks & Public Widgets** (async anti-SSRF JSON/XML/TXT webhook dispatcher and read-only `/api/public/now-playing` & `/api/public/history` endpoints)
 - **Multiband Broadcast DSP & FM Presets** (3-band Linkwitz-Riley LR4 crossover, per-band compression, soft `tanh` limiter, and `FM Pop/Hit`, `Talk/News`, `Warm Classic`, `Transparent Broadcast` presets)
+- **Segue Editor** (visual crossfade & overlap editor for adjacent queue items and voice tracks)
+- **Studio Controllers** (Web MIDI and keyboard shortcut mappings via `/api/settings/controllers`)
+- **Audience Telemetry** (real-time Icecast listener stats and `/api/reports/audience` analytics)
+- **TTS Bulletins & Broadcast Outputs (RDS / TuneIn)** (on-demand/scheduled news & weather bulletins, TuneIn AIR API, and TCP/UDP RDS metadata output)
+- **Broadcast Pro Suite** (Multi-Encoder Icecast/Shoutcast streaming, AUX Players, Listener Song Requests with moderation & rate-limiting, and Audit Log CSV export)
+- **Cloud Backup (S3 / MinIO)** (archive sync status and on-demand sync via `/api/archive/cloud-sync`)
+- **Prometheus Observability** (`/api/metrics` text exposition and `/api/metrics/json` telemetry summary)
+- **Live Studio Pro** (Auto Intro sweeper overlay on `intro_ms`, smooth Scheduler overlay ducking, looping Mic Bed with fade-out, and independent browser Main/PFL audio routing via `setSinkId`)
+- **Smart Library & Auto-DJ Pro** (background BPM detection, `Power`/`Recurrent`/`Gold` rotation tiers, dynamic rule-based Smart Playlists, and exact SHA-256 + normalized Duplicate Detector)
+- **Cloud-Native Bulletins & Public `/embed` Widget** (text RSS/Atom headlines → Piper TTS with optional bed, public `/embed` `<iframe>` widget with `hls.js` + Icecast fallback, and listener Song Requests validated against Auto-DJ separation rules)
 
 ---
 
 ## Automated Testing (100% Docker)
 
-All test suites are centralized in [`UAT/README.md`](./UAT/README.md) and run inside Docker containers via [`docker-compose.yml`](./docker-compose.yml) profiles (`tests` and `e2e`):
+All test suites and coverage inventories are centralized in [`UAT/README.md`](./UAT/README.md) and run inside Docker containers via [`docker-compose.yml`](./docker-compose.yml) profiles (`tests` and `e2e`):
 
-| Suite | Folder | Docker Profile | Coverage | Commands |
-|---|---|---|---|---|
-| **Backend Pytest** (SQLite + `fakeredis`) | [`UAT/backend-pytest/`](./UAT/backend-pytest/README.md) | `tests` | Core API + Phases 1–6 RadioBOSS Fork (`89 passed`, `7 skipped`, `1 xfailed`, `2 xpassed`) | `docker compose --profile tests build uat-tests && docker compose --profile tests run --rm uat-tests` |
-| **Playwright E2E** (Chromium + TypeScript) | [`UAT/playwright-e2e/`](./UAT/playwright-e2e/README.md) | `e2e` | `01`–`26` (`39/39` E2E specs across all studio, RBAC, UX & RadioBOSS workflows) | `docker compose --profile e2e build playwright-tests && docker compose --profile e2e run --rm playwright-tests` |
-| **Legacy Scripts** (diagnostics / migrations) | [`UAT/legacy-scripts/`](./UAT/legacy-scripts/README.md) | Manual | Historical technical reference | — |
+| Suite | Folder | Docker Profile | Commands |
+|---|---|---|---|
+| **Backend Pytest** (SQLite + `fakeredis`) | [`UAT/backend-pytest/`](./UAT/backend-pytest/README.md) | `tests` | `docker compose --profile tests build uat-tests && docker compose --profile tests run --rm uat-tests` |
+| **Playwright E2E** (Chromium + TypeScript) | [`UAT/playwright-e2e/`](./UAT/playwright-e2e/README.md) | `e2e` | `docker compose --profile e2e build playwright-tests && docker compose --profile e2e run --rm playwright-tests` |
+| **Legacy Scripts** (diagnostics / migrations) | [`UAT/legacy-scripts/`](./UAT/legacy-scripts/README.md) | Manual | — |
 
-See [`UAT/README.md`](./UAT/README.md) for the full test inventory and one-command full validation instructions.
+See [`UAT/README.md`](./UAT/README.md) for the complete test inventory and one-command full validation instructions.
 
 ---
 
@@ -952,7 +1027,10 @@ See [`UAT/README.md`](./UAT/README.md) for the full test inventory and one-comma
 ```
 theradioCC/
 ├── .env                          # Environment variables
-├── docker-compose.yml            # Docker orchestration (app + tests/e2e profiles)
+├── Caddyfile                     # Optional HTTPS/WSS reverse proxy (local tls internal)
+├── Caddyfile.dns                 # Optional HTTPS/WSS reverse proxy (Cloudflare DNS-01)
+├── caddy/Dockerfile              # Custom Caddy build with caddy-dns/cloudflare
+├── docker-compose.yml            # Docker orchestration (app + proxy/proxy-dns/tests/e2e profiles)
 ├── README.md
 ├── audio/                        # Audio files (mounted in backend)
 ├── archive/                      # Automatic stream recordings
@@ -961,15 +1039,9 @@ theradioCC/
 ├── tts_models/                   # Piper TTS ONNX models
 │
 ├── UAT/                          # Consolidated test suites (100% Docker)
-│   ├── README.md                 # Master testing index
+│   ├── README.md                 # Master testing index & coverage inventory
 │   ├── backend-pytest/           # Isolated Pytest suite (SQLite + fakeredis)
-│   │   ├── test_cue_pfl.py
-│   │   ├── test_auto_dj_pro.py
-│   │   ├── test_ads.py
-│   │   ├── test_scheduler_commands_batch_webhooks.py
-│   │   └── test_multiband_dsp.py
 │   ├── playwright-e2e/           # Playwright E2E suite (TypeScript + Chromium)
-│   │   └── tests/                # 01-08 core + 09-13 (Cue/PFL, Auto-DJ, Ads, Webhooks, Multiband)
 │   └── legacy-scripts/           # Historical scripts (audio-diagnostics, migrations, patches)
 │
 ├── backend/
@@ -989,6 +1061,7 @@ theradioCC/
 │   │   │
 │   │   ├── engine/
 │   │   │   ├── radio_engine.py       # PyAV RadioEngine with Redis sync
+│   │   │   ├── aux_player.py         # Dual AUX audio players
 │   │   │   ├── dsp_processor.py      # DSP pipeline (EQ, Compressor, Limiter, AutoAmp)
 │   │   │   ├── dtmf_detector.py      # Goertzel algorithm for DTMF detection
 │   │   │   ├── dtmf_manager.py       # DTMF orchestrator (Redis Pub/Sub + AudioLineInput)
@@ -1007,6 +1080,12 @@ theradioCC/
 │   │   │   ├── lufs_scanner.py       # EBU R128 normalization
 │   │   │   ├── playlist_generator.py # Auto-DJ Pro (Format Clocks & separation rules)
 │   │   │   ├── ad_scheduler.py       # Commercial break builder (Category Clash + sweepers)
+│   │   │   ├── audit_logger.py       # System audit logging & CSV export
+│   │   │   ├── bpm_detector.py       # Background BPM estimator & batch scanner
+│   │   │   ├── cloud_backup.py       # S3/MinIO archive cloud sync
+│   │   │   ├── encoder_manager.py    # Multi-encoder Icecast/Shoutcast streaming
+│   │   │   ├── hls_streamer.py       # Low-latency HLS (.m3u8 + .ts) segmenter
+│   │   │   ├── icecast_stats.py      # Icecast listener telemetry collector
 │   │   │   ├── metadata_dispatcher.py # Async HTTP metadata webhook dispatcher
 │   │   │   ├── playlist_service.py   # Playlist CRUD
 │   │   │   ├── teaser_generator.py   # Automatic teaser generator
@@ -1026,7 +1105,9 @@ theradioCC/
 │   │   │   ├── cartwall.py       # Cart Wall endpoints
 │   │   │   ├── auto_dj.py        # Auto-DJ, Format Clocks & Teaser endpoints
 │   │   │   ├── ads.py            # Commercial Ad Scheduler & Proof of Performance endpoints
-│   │   │   ├── metadata.py       # Metadata webhooks & public widget endpoints
+│   │   │   ├── broadcast_pro.py  # Multi-Encoder, AUX Players, Song Requests & Audit Logs
+│   │   │   ├── metadata.py       # Metadata webhooks, RDS/TuneIn & public widget endpoints
+│   │   │   ├── metrics.py        # Prometheus & JSON observability endpoints
 │   │   │   ├── playlists.py      # Playlist endpoints
 │   │   │   ├── fx.py             # DSP/FX endpoints
 │   │   │   ├── auth.py           # Authentication endpoints
@@ -1052,14 +1133,19 @@ theradioCC/
     ├── public/
     └── src/
         ├── app/
+        │   ├── embed/            # Public embeddable <iframe> widget (hls.js + Song Requests)
         │   ├── layout.tsx        # Root layout (AuthProvider + SettingsProvider)
         │   ├── page.tsx          # Main page (3-panel studio layout)
         │   └── globals.css       # Global styles + Tailwind
         │
         ├── components/
         │   ├── AdminPanel.tsx    # User administration panel
+        │   ├── AuditLogPanel.tsx
+        │   ├── AuxPlayersPanel.tsx
         │   ├── CartWall.tsx
+        │   ├── ConfirmDialog.tsx
         │   ├── ConnectionIndicator.tsx
+        │   ├── GettingStartedTour.tsx
         │   ├── HookEditorPanel.tsx
         │   ├── LockScreen.tsx    # Lock screen (PIN/password)
         │   ├── LoginScreen.tsx   # Login screen
@@ -1071,19 +1157,27 @@ theradioCC/
         │   ├── RoyaltyReportsPanel.tsx
         │   ├── SavedPlaylistsPanel.tsx
         │   ├── SchedulerPanel.tsx
+        │   ├── SegueEditorModal.tsx
+        │   ├── SettingsMenu.tsx
+        │   ├── SongRequestsPanel.tsx
+        │   ├── StudioUtilityBar.tsx
         │   ├── TeaserPanel.tsx
         │   ├── TransportControls.tsx
+        │   ├── VoiceTrackManager.tsx
+        │   ├── VoiceTrackerPanel.tsx
         │   ├── VolumeControl.tsx
         │   ├── VuMeterDisplay.tsx
+        │   ├── VuMeterPopover.tsx
         │   ├── WaveformDisplay.tsx
         │   │
         │   ├── layout/           # Layout components
         │   │   └── ResizablePanel.tsx
         │   │
-        │   ├── settings/         # 16 Settings panels (Drawer)
+        │   ├── settings/         # 17 Settings panels (Drawer)
         │   │   ├── AdSchedulerPanel.tsx
         │   │   ├── AutoDjPanel.tsx
         │   │   ├── BroadcastPanel.tsx
+        │   │   ├── ControllerSettingsPanel.tsx
         │   │   ├── CrossfadePanel.tsx
         │   │   ├── FxPanel.tsx
         │   │   ├── LibrarySettingsPanel.tsx
@@ -1099,7 +1193,9 @@ theradioCC/
         │   │   └── WaveformSettingsPanel.tsx
         │   │
         │   └── ui/               # Reusable UI components
+        │       ├── ConfirmDialog.tsx
         │       ├── Drawer.tsx
+        │       ├── ErrorBoundary.tsx
         │       └── Popover.tsx
         │
         ├── hooks/                # Custom hooks
@@ -1107,13 +1203,18 @@ theradioCC/
         └── lib/                  # Utilities and contexts
             ├── types.ts          # Shared TypeScript types
             ├── AuthContext.tsx   # Auth context + automatic Bearer JWT interceptor
+            ├── I18nContext.tsx   # Bilingual EN/ES context
+            ├── RadioStore.ts     # Client studio state store
             ├── RequirePermission.tsx
             ├── SettingsContext.tsx
+            ├── ToastContext.tsx
+            ├── i18n/             # Translation dictionaries
             ├── useAudioStream.ts
             ├── usePlaylists.ts
             ├── useRadioWebSocket.ts
             ├── useReports.ts
-            └── useStreamArchive.ts
+            ├── useStreamArchive.ts
+            └── useStudioController.ts
 ```
 
 ---

@@ -6,6 +6,7 @@ and file type crossfade overrides.
 """
 
 import logging
+from pathlib import Path
 from typing import Dict, Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -45,6 +46,19 @@ class MicrophoneSettings(BaseModel):
     ducking_level: float = Field(default=0.2, ge=0.0, le=1.0, description="Music volume level when mic is active (0.0 to 1.0)")
     mic_amplifier: float = Field(default=1.0, ge=0.0, le=10.0, description="Microphone gain multiplier")
     push_to_talk: bool = Field(default=False, description="Use push-to-talk instead of toggle")
+    bed_enabled: bool = Field(default=False, description="Play looping background bed music when mic is active")
+    bed_filename: Optional[str] = Field(default=None, description="Relative or audio_dir path to looping bed file")
+    bed_volume: float = Field(default=0.25, ge=0.0, le=1.0, description="Mic bed volume (0.0 to 1.0)")
+    bed_fade_out_ms: int = Field(default=800, ge=0, le=5000, description="Mic bed fade-out duration when mic turns off")
+
+
+class AutoIntroSettings(BaseModel):
+    """Auto Intro sweeper overlay settings."""
+    enabled: bool = Field(default=False, description="Enable automatic sweeper overlay on track intro_ms")
+    sweeper_category: str = Field(default="Jingle", description="FileType or folder name for auto-intro sweepers")
+    duck_volume: float = Field(default=0.35, ge=0.0, le=1.0, description="Music ducking volume during auto-intro")
+    min_intro_ms: int = Field(default=3000, ge=500, le=60000, description="Minimum track intro_ms required")
+    safety_margin_ms: int = Field(default=200, ge=0, le=2000, description="Safety margin before intro_ms ends")
 
 
 class NetworkRelaySettings(BaseModel):
@@ -88,12 +102,28 @@ MIC_DEFAULTS = {
     "mic_ducking_level": "0.2",
     "mic_amplifier": "1.0",
     "mic_push_to_talk": "false",
+    "mic_bed_enabled": "false",
+    "mic_bed_filename": "",
+    "mic_bed_volume": "0.25",
+    "mic_bed_fade_out_ms": "800",
 }
 
 MIC_DESCRIPTIONS = {
     "mic_ducking_level": "Music volume level when mic is active (0.0 to 1.0)",
     "mic_amplifier": "Microphone gain multiplier",
     "mic_push_to_talk": "Use push-to-talk instead of toggle",
+    "mic_bed_enabled": "Play looping background bed music when mic is active",
+    "mic_bed_filename": "Audio file path for looping mic bed",
+    "mic_bed_volume": "Mic bed volume (0.0 to 1.0)",
+    "mic_bed_fade_out_ms": "Mic bed fade-out duration in ms",
+}
+
+AUTO_INTRO_DEFAULTS = {
+    "auto_intro_enabled": "false",
+    "auto_intro_sweeper_category": "Jingle",
+    "auto_intro_duck_volume": "0.35",
+    "auto_intro_min_intro_ms": "3000",
+    "auto_intro_safety_margin_ms": "200",
 }
 
 RELAY_DEFAULTS = {
@@ -178,19 +208,40 @@ async def get_mic_settings(db: AsyncSession = Depends(get_session)):
 
     for key, default in MIC_DEFAULTS.items():
         val = stored.get(key, default)
-        
-        # Parse to correct type
+
         short_key = key.replace("mic_", "")
-        if short_key == "push_to_talk":
+        if short_key in ("push_to_talk", "bed_enabled"):
             result[short_key] = val.lower() == "true"
-        elif short_key == "ducking_level":
-            result["ducking_level"] = float(val)
+        elif short_key in ("ducking_level", "bed_volume"):
+            result[short_key] = float(val)
         elif short_key == "amplifier":
             result["mic_amplifier"] = float(val)
+        elif short_key == "bed_fade_out_ms":
+            result[short_key] = int(val)
+        elif short_key == "bed_filename":
+            result[short_key] = val or None
         else:
             result[short_key] = val
-    
+
     return MicrophoneSettings(**result)
+
+
+def _validate_bed_path(bed_filename: Optional[str]) -> Optional[str]:
+    """Validate mic bed filename against Path Traversal."""
+    if not bed_filename or not bed_filename.strip():
+        return None
+    cleaned = bed_filename.strip()
+    if ".." in Path(cleaned).parts:
+        raise HTTPException(status_code=400, detail="Invalid bed filename (path traversal rejected)")
+    from app.config import settings as app_cfg
+    base_dir = Path(app_cfg.audio_dir).resolve()
+    candidate = Path(cleaned)
+    resolved = candidate.resolve() if candidate.is_absolute() else (base_dir / candidate).resolve()
+    try:
+        resolved.relative_to(base_dir)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Bed file must reside inside AUDIO_DIR")
+    return cleaned
 
 
 @router.put("/mic", response_model=MicrophoneSettings, dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
@@ -199,33 +250,74 @@ async def update_mic_settings(
     db: AsyncSession = Depends(get_session),
 ):
     """Update global microphone settings."""
+    validated_bed = _validate_bed_path(settings.bed_filename)
     mapping = {
         "ducking_level": "mic_ducking_level",
         "mic_amplifier": "mic_amplifier",
         "push_to_talk": "mic_push_to_talk",
+        "bed_enabled": "mic_bed_enabled",
+        "bed_filename": "mic_bed_filename",
+        "bed_volume": "mic_bed_volume",
+        "bed_fade_out_ms": "mic_bed_fade_out_ms",
     }
-    
+
     result: Dict[str, Any] = {}
-    
+
     for attr_name, db_key in mapping.items():
-        val = getattr(settings, attr_name)
+        val = validated_bed if attr_name == "bed_filename" else getattr(settings, attr_name)
         result[attr_name] = val
-        
-        # Convert to string for DB
+
         if isinstance(val, bool):
             str_val = "true" if val else "false"
+        elif val is None:
+            str_val = ""
         else:
             str_val = str(val)
-            
+
         await _set_setting(db, db_key, str_val)
-        
+
     await db.commit()
-    
-    # Update engine
+
     engine = get_engine()
     engine.update_mic_settings(result)
-    
+
     return MicrophoneSettings(**result)
+
+
+# ─── Auto Intro Settings ───────────────────────────────────────────────
+
+@router.get("/auto-intro", response_model=AutoIntroSettings)
+async def get_auto_intro_settings(db: AsyncSession = Depends(get_session)):
+    """Get Auto Intro sweeper overlay settings."""
+    stored = await _get_settings_batch(db, list(AUTO_INTRO_DEFAULTS.keys()))
+    return AutoIntroSettings(
+        enabled=stored.get("auto_intro_enabled", "false").lower() == "true",
+        sweeper_category=stored.get("auto_intro_sweeper_category", "Jingle"),
+        duck_volume=float(stored.get("auto_intro_duck_volume", "0.35")),
+        min_intro_ms=int(stored.get("auto_intro_min_intro_ms", "3000")),
+        safety_margin_ms=int(stored.get("auto_intro_safety_margin_ms", "200")),
+    )
+
+
+@router.put("/auto-intro", response_model=AutoIntroSettings, dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
+async def update_auto_intro_settings(
+    payload: AutoIntroSettings,
+    db: AsyncSession = Depends(get_session),
+):
+    """Update Auto Intro sweeper overlay settings."""
+    mapping = {
+        "auto_intro_enabled": "true" if payload.enabled else "false",
+        "auto_intro_sweeper_category": payload.sweeper_category,
+        "auto_intro_duck_volume": str(payload.duck_volume),
+        "auto_intro_min_intro_ms": str(payload.min_intro_ms),
+        "auto_intro_safety_margin_ms": str(payload.safety_margin_ms),
+    }
+    for k, v in mapping.items():
+        await _set_setting(db, k, v)
+    await db.commit()
+
+    get_engine().update_auto_intro_settings(payload.model_dump())
+    return payload
 
 
 # ─── Network Relay Settings ─────────────────────────────────────────────

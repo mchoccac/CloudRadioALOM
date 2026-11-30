@@ -3,14 +3,20 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useToast } from '../../lib/ToastContext';
 import { useI18n } from '../../lib/I18nContext';
+import { useSettings } from '../../lib/SettingsContext';
+import { RequirePermission } from '../../lib/RequirePermission';
 
 // Hardcoded API base for local dev matching other components
-const API_BASE = 'http://localhost:8000';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 interface MicrophoneSettings {
   ducking_level: number;
   mic_amplifier: number;
   push_to_talk: boolean;
+  bed_enabled?: boolean;
+  bed_filename?: string | null;
+  bed_volume?: number;
+  bed_fade_out_ms?: number;
 }
 
 // ─── UI Components ─────────────────────────────────────────────────────────
@@ -35,10 +41,17 @@ interface MicrophonePanelProps {
 export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
   const { toast } = useToast();
   const { dict, t } = useI18n();
+  const { mainAudioDeviceId, setMainAudioDeviceId, pflAudioDeviceId, setPflAudioDeviceId } = useSettings();
+  const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
+  const [sinkIdSupported, setSinkIdSupported] = useState<boolean>(true);
   const [settings, setSettings] = useState<MicrophoneSettings>({
     ducking_level: 0.2,
     mic_amplifier: 1.0,
     push_to_talk: false,
+    bed_enabled: false,
+    bed_filename: '',
+    bed_volume: 0.25,
+    bed_fade_out_ms: 800,
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -68,6 +81,16 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
 
   useEffect(() => {
     fetchData();
+    const supported =
+      typeof window !== 'undefined' &&
+      (('setSinkId' in AudioContext.prototype) || ('setSinkId' in HTMLMediaElement.prototype));
+    setSinkIdSupported(supported);
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) {
+      navigator.mediaDevices
+        .enumerateDevices()
+        .then((devs) => setOutputDevices(devs.filter((d) => d.kind === 'audiooutput')))
+        .catch(() => {});
+    }
   }, [fetchData]);
 
   // Actually persist to backend
@@ -223,6 +246,139 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
             </p>
           </div>
 
+        </div>
+
+        {/* Mic Bed (Looping Background Music) */}
+        <SectionHeader
+          title={dict.settingsMic.bedSectionTitle}
+          description={dict.settingsMic.bedSectionDesc}
+        />
+        <div data-testid="mic-bed-section" className="p-4 space-y-4">
+          <RequirePermission permission="edit_settings" disableInstead>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                data-testid="mic-bed-enable"
+                checked={Boolean(settings.bed_enabled)}
+                onChange={(e) => {
+                  const val = e.target.checked;
+                  setSettings((prev) => ({ ...prev, bed_enabled: val }));
+                  autoSave({ bed_enabled: val }, true);
+                }}
+                className="w-3.5 h-3.5 rounded border-studio-border bg-studio-surface-2 text-studio-accent"
+              />
+              <span className="text-xs text-studio-text">{dict.settingsMic.bedEnableLabel}</span>
+            </label>
+          </RequirePermission>
+
+          <div>
+            <label className="block text-[11px] font-medium text-studio-text mb-1">
+              {dict.settingsMic.bedFileLabel}
+            </label>
+            <input
+              type="text"
+              data-testid="mic-bed-filename"
+              placeholder={dict.settingsMic.bedFilePlaceholder}
+              value={settings.bed_filename || ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                setSettings((prev) => ({ ...prev, bed_filename: val }));
+                autoSave({ bed_filename: val || null });
+              }}
+              className="w-full px-2.5 py-1.5 text-xs rounded bg-studio-surface-2 border border-studio-border text-studio-text"
+            />
+          </div>
+
+          <div>
+            <div className="flex justify-between text-xs mb-1">
+              <span className="text-studio-text">
+                {t(dict.settingsMic.bedVolumeLabel, { pct: Math.round((settings.bed_volume ?? 0.25) * 100) })}
+              </span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={settings.bed_volume ?? 0.25}
+              onChange={(e) => {
+                const val = parseFloat(e.target.value);
+                setSettings((prev) => ({ ...prev, bed_volume: val }));
+                autoSave({ bed_volume: val });
+              }}
+              className="w-full h-1.5 bg-studio-surface-2 rounded-lg appearance-none cursor-pointer accent-studio-accent"
+            />
+          </div>
+
+          <div>
+            <div className="flex justify-between text-xs mb-1">
+              <span className="text-studio-text">
+                {t(dict.settingsMic.bedFadeOutLabel, { ms: settings.bed_fade_out_ms ?? 800 })}
+              </span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="3000"
+              step="100"
+              value={settings.bed_fade_out_ms ?? 800}
+              onChange={(e) => {
+                const val = parseInt(e.target.value, 10);
+                setSettings((prev) => ({ ...prev, bed_fade_out_ms: val }));
+                autoSave({ bed_fade_out_ms: val });
+              }}
+              className="w-full h-1.5 bg-studio-surface-2 rounded-lg appearance-none cursor-pointer accent-studio-accent"
+            />
+          </div>
+        </div>
+
+        {/* Browser Audio Output Routing (setSinkId) */}
+        <SectionHeader
+          title={dict.settingsMic.routingTitle}
+          description={dict.settingsMic.routingDesc}
+        />
+        <div data-testid="audio-routing-section" className="p-4 space-y-3">
+          {!sinkIdSupported && (
+            <p className="text-[11px] text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded px-2.5 py-1.5">
+              {dict.settingsMic.sinkUnsupported}
+            </p>
+          )}
+          <div>
+            <label className="block text-[11px] font-medium text-studio-text mb-1">
+              {dict.settingsMic.mainOutputLabel}
+            </label>
+            <select
+              data-testid="main-output-select"
+              value={mainAudioDeviceId}
+              onChange={(e) => setMainAudioDeviceId(e.target.value)}
+              className="w-full px-2.5 py-1.5 text-xs rounded bg-studio-surface-2 border border-studio-border text-studio-text"
+            >
+              <option value="default">{dict.settingsMic.defaultDevice}</option>
+              {outputDevices.map((d, idx) => (
+                <option key={d.deviceId || idx} value={d.deviceId}>
+                  {d.label || `Audio Output ${idx + 1}`}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-studio-text mb-1">
+              {dict.settingsMic.pflOutputLabel}
+            </label>
+            <select
+              data-testid="pfl-output-select"
+              value={pflAudioDeviceId}
+              onChange={(e) => setPflAudioDeviceId(e.target.value)}
+              className="w-full px-2.5 py-1.5 text-xs rounded bg-studio-surface-2 border border-studio-border text-studio-text"
+            >
+              <option value="default">{dict.settingsMic.defaultDevice}</option>
+              {outputDevices.map((d, idx) => (
+                <option key={d.deviceId || idx} value={d.deviceId}>
+                  {d.label || `Audio Output ${idx + 1}`}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
       </div>

@@ -725,6 +725,24 @@ class RadioEngine:
         # Microphone settings
         self._mic_ducking_level: float = 0.2
         self._mic_amplifier: float = 1.0
+        self._mic_bed_enabled: bool = False
+        self._mic_bed_filename: Optional[str] = None
+        self._mic_bed_volume: float = 0.25
+        self._mic_bed_fade_out_ms: int = 800
+        self._mic_bed_player: Optional[PyAVPlayer] = None
+        self._mic_bed_fading_out: bool = False
+        self._mic_bed_current_vol: float = 0.0
+        self._mic_bed_fade_step: float = 0.0
+
+        # Auto Intro settings
+        self._auto_intro_settings: Dict[str, Any] = {
+            "enabled": False,
+            "sweeper_category": "Jingle",
+            "duck_volume": 0.35,
+            "min_intro_ms": 3000,
+            "safety_margin_ms": 200,
+        }
+        self._auto_intro_timer: Optional[threading.Timer] = None
 
         # Seek guard: prevents _get_music_chunk from advancing track during seek
         self._seeking: bool = False
@@ -958,6 +976,10 @@ class RadioEngine:
                     if self._tts_active:
                         mixed = self._mix_tts(mixed)
 
+                    # Mix in MIC Bed (looping background music / fade-out) if active
+                    if self._mic_bed_player is not None:
+                        mixed = self._mix_mic_bed(mixed)
+
                     # Mix in MIC if active
                     if self._mic_active:
                         mixed = self._mix_mic(mixed)
@@ -977,6 +999,11 @@ class RadioEngine:
 
                     if self.icecast_client.settings.get("broadcast_enabled"):
                         self.icecast_client.push_audio_chunk(mixed)
+
+                    from app.services.encoder_manager import get_encoder_manager
+                    from app.services.hls_streamer import get_hls_streamer
+                    get_encoder_manager().push_audio_chunk(mixed)
+                    get_hls_streamer().push_audio_chunk(mixed)
 
                     # Calculate Stereo VU + Clip + Momentary LUFS (post-DSP)
                     self._vu_level, self._vu_left, self._vu_right, self._clip_detected = self._calculate_stereo_vu(mixed)
@@ -1733,6 +1760,100 @@ class RadioEngine:
             self.icecast_client.update_metadata(artist, title),
             loop,
         )
+        from app.services.encoder_manager import get_encoder_manager
+        asyncio.run_coroutine_threadsafe(
+            get_encoder_manager().update_metadata_all(
+                artist,
+                title,
+                do_not_send_title=bool(getattr(track, "do_not_send_title", False)),
+            ),
+            loop,
+        )
+        self._schedule_auto_intro(track)
+
+    @staticmethod
+    def compute_auto_intro_delay_ms(
+        intro_ms: int,
+        sweeper_duration_ms: int,
+        safety_margin_ms: int = 200,
+    ) -> Optional[int]:
+        """Compute trigger delay (ms) so a sweeper finishes just before intro_ms.
+
+        Returns None if the sweeper would exceed intro_ms or inputs are invalid.
+        """
+        if intro_ms <= 0 or sweeper_duration_ms <= 0:
+            return None
+        if sweeper_duration_ms > intro_ms:
+            return None
+        return max(0, intro_ms - sweeper_duration_ms - max(0, safety_margin_ms))
+
+    def update_auto_intro_settings(self, cfg: Dict[str, Any]):
+        """Update Auto Intro settings at runtime."""
+        with self._lock:
+            self._auto_intro_settings.update(cfg)
+
+    def _pick_auto_intro_sweeper(self, max_duration_ms: int) -> Optional[tuple[str, int]]:
+        """Find an eligible sweeper audio file under AUDIO_DIR fitting within max_duration_ms."""
+        cat = str(self._auto_intro_settings.get("sweeper_category", "Jingle") or "Jingle").lower()
+        audio_root = Path(settings.audio_dir)
+        if not audio_root.exists():
+            return None
+
+        candidates: list[Path] = []
+        for ext in ("*.mp3", "*.wav", "*.ogg", "*.flac", "*.m4a"):
+            for p in audio_root.rglob(ext):
+                if cat in str(p.parent).lower() or cat in p.name.lower():
+                    candidates.append(p)
+        if not candidates:
+            return None
+
+        random.shuffle(candidates)
+        for p in candidates[:15]:
+            dur_ms = int(get_audio_duration(str(p)) * 1000)
+            if 0 < dur_ms <= max_duration_ms:
+                return str(p), dur_ms
+        return None
+
+    def _schedule_auto_intro(self, track: TrackData):
+        """Schedule an automatic sweeper overlay over the incoming track's intro_ms."""
+        if self._auto_intro_timer is not None:
+            try:
+                self._auto_intro_timer.cancel()
+            except Exception:
+                pass
+            self._auto_intro_timer = None
+
+        if not self._auto_intro_settings.get("enabled"):
+            return
+        intro_ms = int(getattr(track, "intro_ms", 0) or 0)
+        min_intro = int(self._auto_intro_settings.get("min_intro_ms", 3000) or 3000)
+        if intro_ms < min_intro:
+            return
+        if getattr(track, "file_type", "Music") in ("Jingle", "Commercial", "Station ID", "Voice Track", "Bed"):
+            return
+
+        picked = self._pick_auto_intro_sweeper(intro_ms)
+        if not picked:
+            return
+        sweeper_path, sweeper_dur_ms = picked
+        margin = int(self._auto_intro_settings.get("safety_margin_ms", 200) or 200)
+        delay_ms = self.compute_auto_intro_delay_ms(intro_ms, sweeper_dur_ms, margin)
+        if delay_ms is None:
+            return
+
+        duck_vol = float(self._auto_intro_settings.get("duck_volume", 0.35))
+
+        def _fire():
+            if self._state == PlaybackState.playing:
+                self.play_cart(sweeper_path, duck_volume=duck_vol, fade_duration_ms=250)
+
+        if delay_ms == 0:
+            _fire()
+        else:
+            timer = threading.Timer(delay_ms / 1000.0, _fire)
+            timer.daemon = True
+            timer.start()
+            self._auto_intro_timer = timer
 
         async def _send_external():
             try:
@@ -2923,6 +3044,8 @@ class RadioEngine:
                 relay_mode=getattr(self, '_relay_mode', 'NONE'),
                 relay_status=getattr(self, '_relay_status', 'INACTIVE'),
                 broadcast_enabled=self.icecast_client.settings.get("broadcast_enabled", False),
+                encoders_status=self._get_encoders_status(),
+                hls_active=self._get_hls_active(),
                 vu_level=self._vu_level,
                 vu_left=getattr(self, "_vu_left", self._vu_level),
                 vu_right=getattr(self, "_vu_right", self._vu_level),
@@ -2936,6 +3059,20 @@ class RadioEngine:
                 queue=queue_items,
                 timestamp=time.time()
             )
+
+    def _get_encoders_status(self) -> Dict[str, Any]:
+        try:
+            from app.services.encoder_manager import get_encoder_manager
+            return get_encoder_manager().get_all_statuses()
+        except Exception:
+            return {}
+
+    def _get_hls_active(self) -> bool:
+        try:
+            from app.services.hls_streamer import get_hls_streamer
+            return get_hls_streamer().is_active()
+        except Exception:
+            return False
 
     def _get_position(self) -> float:
         """Get current playback position using wall-clock time (accounting for pauses & cue_in)."""
@@ -3225,6 +3362,7 @@ class RadioEngine:
                 if self._music_player:
                     self._music_player.set_volume(self._volume)
                 self._broadcast_command("flush")
+                self._start_mic_bed()
                 logger.info(f"Microphone activated, ducking volume to {self._volume:.2f}")
 
     def mic_off(self):
@@ -3250,7 +3388,94 @@ class RadioEngine:
             self._mic_raw_buffer.clear()
 
             self._mic_active = False
+            self._begin_mic_bed_fade_out()
             logger.info("MIC deactivated, volume restored")
+
+    def _resolve_safe_bed_path(self, filename: Optional[str]) -> Optional[Path]:
+        if not filename:
+            return None
+        base_dir = Path(settings.audio_dir).resolve()
+        candidate = Path(filename)
+        if ".." in candidate.parts:
+            return None
+        resolved = candidate.resolve() if candidate.is_absolute() else (base_dir / candidate).resolve()
+        try:
+            resolved.relative_to(base_dir)
+        except ValueError:
+            return None
+        return resolved if resolved.exists() else None
+
+    def _start_mic_bed(self):
+        if not self._mic_bed_enabled or not self._mic_bed_filename:
+            return
+        bed_path = self._resolve_safe_bed_path(self._mic_bed_filename)
+        if not bed_path:
+            logger.warning(f"Mic bed file not found or invalid: {self._mic_bed_filename}")
+            return
+        if self._mic_bed_player is not None:
+            try:
+                self._mic_bed_player.stop()
+            except Exception:
+                pass
+        player = PyAVPlayer(str(bed_path), volume=self._mic_bed_volume)
+        player.start()
+        self._mic_bed_player = player
+        self._mic_bed_fading_out = False
+        self._mic_bed_current_vol = self._mic_bed_volume
+
+    def _begin_mic_bed_fade_out(self):
+        if self._mic_bed_player is None:
+            return
+        if self._mic_bed_fade_out_ms <= 0:
+            try:
+                self._mic_bed_player.stop()
+            except Exception:
+                pass
+            self._mic_bed_player = None
+            self._mic_bed_fading_out = False
+            return
+        chunks = max(1, int(self._mic_bed_fade_out_ms / (CHUNK_DURATION * 1000)))
+        self._mic_bed_fade_step = max(0.001, self._mic_bed_current_vol / chunks)
+        self._mic_bed_fading_out = True
+
+    def _mix_mic_bed(self, mixed: np.ndarray) -> np.ndarray:
+        """Mix looping microphone bed and handle smooth fade-out on mic_off."""
+        player = self._mic_bed_player
+        if player is None:
+            return mixed
+        try:
+            if self._mic_bed_fading_out:
+                self._mic_bed_current_vol = max(0.0, self._mic_bed_current_vol - self._mic_bed_fade_step)
+                player.set_volume(self._mic_bed_current_vol)
+                if self._mic_bed_current_vol <= 0.001:
+                    player.stop()
+                    self._mic_bed_player = None
+                    self._mic_bed_fading_out = False
+                    return mixed
+
+            bed_chunk = player.read_chunk(CHUNK_FRAMES)
+            if bed_chunk is not None and len(bed_chunk) > 0:
+                if len(bed_chunk) < len(mixed):
+                    padded = np.zeros(len(mixed), dtype=np.float32)
+                    padded[: len(bed_chunk)] = bed_chunk.astype(np.float32)
+                    mixed += padded
+                else:
+                    mixed += bed_chunk[: len(mixed)].astype(np.float32)
+            elif player.is_eos():
+                player.stop()
+                if self._mic_active and not self._mic_bed_fading_out:
+                    bed_path = self._resolve_safe_bed_path(self._mic_bed_filename)
+                    if bed_path:
+                        looped = PyAVPlayer(str(bed_path), volume=self._mic_bed_current_vol)
+                        looped.start()
+                        self._mic_bed_player = looped
+                    else:
+                        self._mic_bed_player = None
+                else:
+                    self._mic_bed_player = None
+        except Exception as e:
+            logger.debug(f"Mic bed mix error: {e}")
+        return mixed
 
     def is_mic_active(self) -> bool:
         """Check if microphone is currently active."""
@@ -3288,8 +3513,19 @@ class RadioEngine:
                     
             if "mic_amplifier" in settings:
                 self._mic_amplifier = float(settings["mic_amplifier"])
-                
-            logger.info(f"Microphone settings updated: ducking={self._mic_ducking_level}, amp={self._mic_amplifier}")
+            if "bed_enabled" in settings:
+                self._mic_bed_enabled = bool(settings["bed_enabled"])
+            if "bed_filename" in settings:
+                self._mic_bed_filename = settings["bed_filename"]
+            if "bed_volume" in settings:
+                self._mic_bed_volume = float(settings["bed_volume"])
+            if "bed_fade_out_ms" in settings:
+                self._mic_bed_fade_out_ms = int(settings["bed_fade_out_ms"])
+
+            logger.info(
+                f"Microphone settings updated: ducking={self._mic_ducking_level}, "
+                f"amp={self._mic_amplifier}, bed_enabled={self._mic_bed_enabled}"
+            )
 
     # ─── Silence Detector ───────────────────────────────────────
 

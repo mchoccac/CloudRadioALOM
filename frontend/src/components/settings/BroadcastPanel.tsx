@@ -1,7 +1,27 @@
 import React, { useState, useEffect } from 'react';
-import { Save, Radio, Power, Server, Key, Music, Eye, EyeOff, Info, Tag, Link, Globe } from 'lucide-react';
+import { Save, Radio, Power, Server, Key, Music, Eye, EyeOff, Info, Tag, Link, Globe, Plus, Trash2, Copy, Check } from 'lucide-react';
 import { useI18n } from '../../lib/I18nContext';
+import { RequirePermission } from '../../lib/RequirePermission';
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+
+interface EncoderItem {
+  id: string;
+  name: string;
+  protocol: string;
+  host: string;
+  port: number;
+  mount: string;
+  codec: string;
+  bitrate: number;
+  metadata_template: string;
+  enabled: boolean;
+  runtime?: {
+    connected: boolean;
+    uptime_sec: number;
+    reconnect_attempts: number;
+    backoff_sec: number;
+  };
+}
 
 export default function BroadcastPanel() {
   const { dict } = useI18n();
@@ -32,8 +52,49 @@ export default function BroadcastPanel() {
   const [rdsPort, setRdsPort] = useState(5000);
   const [rdsProtocol, setRdsProtocol] = useState('tcp');
 
+  // Multi-Encoder state
+  const [encoders, setEncoders] = useState<EncoderItem[]>([]);
+  const [newEncName, setNewEncName] = useState('');
+  const [newEncProtocol, setNewEncProtocol] = useState('icecast2');
+  const [newEncHost, setNewEncHost] = useState('icecast');
+  const [newEncPort, setNewEncPort] = useState(8000);
+  const [newEncMount, setNewEncMount] = useState('/live-aac');
+  const [newEncPassword, setNewEncPassword] = useState('hackme');
+  const [newEncCodec, setNewEncCodec] = useState('aac');
+  const [newEncBitrate, setNewEncBitrate] = useState(64);
+
+  // HLS Output state
+  const [hlsEnabled, setHlsEnabled] = useState(false);
+  const [hlsBitrate, setHlsBitrate] = useState(128);
+  const [hlsSegmentDuration, setHlsSegmentDuration] = useState(2);
+  const [hlsCopied, setHlsCopied] = useState(false);
+
+  const loadEncoders = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/encoders`);
+      if (res.ok) {
+        const d = await res.json();
+        setEncoders(d.encoders || []);
+      }
+    } catch {}
+  };
+
+  const loadHlsSettings = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/settings/hls`);
+      if (res.ok) {
+        const d = await res.json();
+        setHlsEnabled(Boolean(d.hls_enabled));
+        setHlsBitrate(Number(d.hls_bitrate || 128));
+        setHlsSegmentDuration(Number(d.hls_segment_duration || 2));
+      }
+    } catch {}
+  };
+
   useEffect(() => {
     loadSettings();
+    loadEncoders();
+    loadHlsSettings();
     fetch(`${API_BASE}/api/metadata/webhooks`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
@@ -435,6 +496,288 @@ export default function BroadcastPanel() {
           >
             {dict.settingsBroadcast.saveOutputs}
           </button>
+        </div>
+
+        {/* Multi-Encoder Destinations */}
+        <div data-testid="multi-encoder-section" className="bg-studio-surface-2/50 p-4 rounded-lg border border-studio-border space-y-3">
+          <h4 className="font-bold text-sm text-studio-text flex items-center gap-2">
+            <Server size={16} className="text-studio-accent" />
+            {dict.settingsBroadcast.multiEncoderTitle}
+          </h4>
+
+          {encoders.length === 0 ? (
+            <p className="text-xs text-studio-text-dim">{dict.settingsBroadcast.noEncoders}</p>
+          ) : (
+            <div className="space-y-2">
+              {encoders.map((enc) => (
+                <div
+                  key={enc.id}
+                  data-testid={`encoder-row-${enc.id}`}
+                  className="flex items-center justify-between gap-2 bg-studio-bg border border-studio-border rounded-lg px-3 py-2 text-xs"
+                >
+                  <div className="flex flex-col">
+                    <span className="font-semibold text-studio-text">
+                      {enc.name} ({enc.codec.toUpperCase()} {enc.bitrate}k)
+                    </span>
+                    <span className="text-studio-text-dim">
+                      {enc.protocol}://{enc.host}:{enc.port}{enc.mount}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                        enc.runtime?.connected
+                          ? 'bg-green-500/20 text-green-400'
+                          : 'bg-studio-surface text-studio-text-dim'
+                      }`}
+                    >
+                      {enc.runtime?.connected
+                        ? `${dict.settingsBroadcast.encoderConnected} (${enc.runtime.uptime_sec}s)`
+                        : `${dict.settingsBroadcast.encoderDisconnected}${
+                            enc.runtime?.reconnect_attempts
+                              ? ` · ${dict.settingsBroadcast.encoderRetries}: ${enc.runtime.reconnect_attempts}`
+                              : ''
+                          }`}
+                    </span>
+                    <RequirePermission permission="edit_settings" disableInstead>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await fetch(`${API_BASE}/api/encoders/${enc.id}/toggle`, { method: 'POST' });
+                          await loadEncoders();
+                        }}
+                        className={`px-2 py-1 rounded text-[11px] font-medium ${
+                          enc.enabled ? 'bg-green-600/20 text-green-400' : 'bg-studio-surface text-studio-text-dim'
+                        }`}
+                      >
+                        {enc.enabled ? dict.common.enabled : dict.common.disabled}
+                      </button>
+                    </RequirePermission>
+                    <RequirePermission permission="edit_settings" disableInstead>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await fetch(`${API_BASE}/api/encoders/${enc.id}`, { method: 'DELETE' });
+                          await loadEncoders();
+                        }}
+                        className="p-1 rounded text-red-400 hover:bg-red-500/10"
+                        title="Delete"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </RequirePermission>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-4 gap-2 text-xs pt-2 border-t border-studio-border">
+            <input
+              type="text"
+              placeholder={dict.settingsBroadcast.encoderName}
+              value={newEncName}
+              onChange={(e) => setNewEncName(e.target.value)}
+              className="bg-studio-bg border border-studio-border rounded px-2 py-1.5 text-studio-text"
+            />
+            <select
+              value={newEncProtocol}
+              onChange={(e) => setNewEncProtocol(e.target.value)}
+              className="bg-studio-bg border border-studio-border rounded px-2 py-1.5 text-studio-text"
+            >
+              <option value="icecast2">Icecast 2</option>
+              <option value="shoutcast2">Shoutcast v2</option>
+            </select>
+            <input
+              type="text"
+              placeholder="Host"
+              value={newEncHost}
+              onChange={(e) => setNewEncHost(e.target.value)}
+              className="bg-studio-bg border border-studio-border rounded px-2 py-1.5 text-studio-text"
+            />
+            <input
+              type="number"
+              placeholder="Port"
+              value={newEncPort}
+              onChange={(e) => setNewEncPort(Number(e.target.value))}
+              className="bg-studio-bg border border-studio-border rounded px-2 py-1.5 text-studio-text"
+            />
+            <input
+              type="text"
+              placeholder="/mount"
+              value={newEncMount}
+              onChange={(e) => setNewEncMount(e.target.value)}
+              className="bg-studio-bg border border-studio-border rounded px-2 py-1.5 text-studio-text"
+            />
+            <input
+              type="password"
+              placeholder="Password"
+              value={newEncPassword}
+              onChange={(e) => setNewEncPassword(e.target.value)}
+              className="bg-studio-bg border border-studio-border rounded px-2 py-1.5 text-studio-text"
+            />
+            <select
+              value={newEncCodec}
+              onChange={(e) => setNewEncCodec(e.target.value)}
+              className="bg-studio-bg border border-studio-border rounded px-2 py-1.5 text-studio-text"
+            >
+              <option value="mp3">MP3</option>
+              <option value="aac">AAC</option>
+              <option value="ogg">OGG</option>
+            </select>
+            <input
+              type="number"
+              placeholder="Bitrate"
+              value={newEncBitrate}
+              onChange={(e) => setNewEncBitrate(Number(e.target.value))}
+              className="bg-studio-bg border border-studio-border rounded px-2 py-1.5 text-studio-text"
+            />
+          </div>
+          <RequirePermission permission="edit_settings" disableInstead>
+            <button
+              type="button"
+              data-testid="add-encoder-btn"
+              onClick={async () => {
+                if (!newEncName.trim()) return;
+                const res = await fetch(`${API_BASE}/api/encoders`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    name: newEncName.trim(),
+                    protocol: newEncProtocol,
+                    host: newEncHost,
+                    port: Number(newEncPort),
+                    mount: newEncMount,
+                    password: newEncPassword,
+                    codec: newEncCodec,
+                    bitrate: Number(newEncBitrate),
+                    enabled: true,
+                  }),
+                });
+                if (res.ok) {
+                  setNewEncName('');
+                  await loadEncoders();
+                }
+              }}
+              className="px-3 py-1.5 text-xs rounded bg-studio-accent text-white hover:bg-studio-accent/80 flex items-center gap-1.5"
+            >
+              <Plus size={14} />
+              {dict.settingsBroadcast.addEncoder}
+            </button>
+          </RequirePermission>
+        </div>
+
+        {/* HLS Public Stream (.m3u8) */}
+        <div data-testid="hls-settings-section" className="bg-studio-surface-2/50 p-4 rounded-lg border border-studio-border space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h4 className="font-bold text-sm text-studio-text">{dict.settingsBroadcast.hlsTitle}</h4>
+              <p className="text-xs text-studio-text-dim">{dict.settingsBroadcast.hlsDesc}</p>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-studio-text cursor-pointer">
+              <input
+                type="checkbox"
+                data-testid="hls-enable-checkbox"
+                checked={hlsEnabled}
+                onChange={(e) => setHlsEnabled(e.target.checked)}
+                className="accent-studio-accent"
+              />
+              {dict.settingsBroadcast.hlsEnable}
+            </label>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-xs">
+            <div>
+              <label className="block text-studio-text-dim mb-1">{dict.settingsBroadcast.bitrate}</label>
+              <input
+                type="number"
+                value={hlsBitrate}
+                onChange={(e) => setHlsBitrate(Number(e.target.value))}
+                className="w-full bg-studio-bg border border-studio-border rounded px-2 py-1.5 text-studio-text"
+              />
+            </div>
+            <div>
+              <label className="block text-studio-text-dim mb-1">{dict.settingsBroadcast.hlsSegmentDuration}</label>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={hlsSegmentDuration}
+                onChange={(e) => setHlsSegmentDuration(Number(e.target.value))}
+                className="w-full bg-studio-bg border border-studio-border rounded px-2 py-1.5 text-studio-text"
+              />
+            </div>
+            <div>
+              <label className="block text-studio-text-dim mb-1">{dict.settingsBroadcast.hlsPlaylistUrl}</label>
+              <div className="flex gap-1">
+                <input
+                  type="text"
+                  readOnly
+                  value={`${API_BASE}/api/stream/hls/index.m3u8`}
+                  className="w-full bg-studio-bg border border-studio-border rounded px-2 py-1.5 text-studio-text-dim"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(`${API_BASE}/api/stream/hls/index.m3u8`);
+                    setHlsCopied(true);
+                    setTimeout(() => setHlsCopied(false), 2000);
+                  }}
+                  className="px-2 py-1 bg-studio-surface border border-studio-border rounded text-studio-text"
+                  title={dict.settingsBroadcast.copyUrl}
+                >
+                  {hlsCopied ? <Check size={14} className="text-green-400" /> : <Copy size={14} />}
+                </button>
+              </div>
+            </div>
+          </div>
+          <RequirePermission permission="edit_settings" disableInstead>
+            <button
+              type="button"
+              data-testid="hls-save-btn"
+              onClick={async () => {
+                const res = await fetch(`${API_BASE}/api/settings/hls`, {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    hls_enabled: hlsEnabled,
+                    hls_bitrate: Number(hlsBitrate),
+                    hls_segment_duration: Number(hlsSegmentDuration),
+                  }),
+                });
+                if (res.ok) {
+                  setMessage({ type: 'success', text: dict.settingsBroadcast.hlsSaved });
+                  setTimeout(() => setMessage({ type: '', text: '' }), 3000);
+                }
+              }}
+              className="px-3 py-1.5 text-xs rounded bg-studio-accent text-white hover:bg-studio-accent/80"
+            >
+              {dict.settingsBroadcast.hlsSave}
+            </button>
+          </RequirePermission>
+        </div>
+
+        {/* Public Embeddable Widget Snippet */}
+        <div data-testid="embed-snippet-section" className="bg-studio-surface-2/50 p-4 rounded-lg border border-studio-border space-y-2">
+          <h4 className="font-bold text-sm text-studio-text">{dict.settingsBroadcast.embedTitle}</h4>
+          <p className="text-xs text-studio-text-dim">{dict.settingsBroadcast.embedDesc}</p>
+          <div className="flex gap-2 items-center">
+            <input
+              type="text"
+              readOnly
+              value='<iframe src="http://localhost:3000/embed?theme=dark&lang=en" width="420" height="420" frameborder="0" allow="autoplay"></iframe>'
+              className="flex-1 bg-studio-bg border border-studio-border rounded px-2.5 py-1.5 text-xs font-mono text-studio-text-dim"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText('<iframe src="http://localhost:3000/embed?theme=dark&lang=en" width="420" height="420" frameborder="0" allow="autoplay"></iframe>');
+              }}
+              className="px-2.5 py-1.5 bg-studio-surface border border-studio-border rounded text-xs text-studio-text"
+              title={dict.settingsBroadcast.copyUrl}
+            >
+              <Copy size={14} />
+            </button>
+          </div>
         </div>
 
         <div className="bg-studio-surface-2/50 p-4 rounded-lg border border-studio-accent/20 flex gap-4">
