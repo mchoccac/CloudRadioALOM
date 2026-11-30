@@ -406,6 +406,7 @@ class GapKillerEffect(DSPEffect):
         }
         self._silence_frames_remaining: int = 0
         self._track_ended: bool = False
+        self._leading_done: bool = False
     
     def process(self, samples: np.ndarray) -> np.ndarray:
         if not self.enabled:
@@ -413,21 +414,22 @@ class GapKillerEffect(DSPEffect):
         
         start_frames = int((self._params["start_trim_ms"] / 1000.0) * SAMPLE_RATE)
         
-        if start_frames > 0 and not self._track_ended:
-            # Trim silence from start
+        if start_frames > 0 and not self._track_ended and not self._leading_done:
+            # Trim silence only from start until audio exceeds threshold
             x = samples.astype(np.float32)
             rms = math.sqrt(np.mean(x ** 2))
             threshold = 10.0 ** (self._params["threshold_db"] / 20.0) * 32768.0
             
             if rms < threshold:
-                # Still in silence, zero out
                 return np.zeros_like(samples)
+            self._leading_done = True
         
         return samples
     
     def reset(self):
         self._silence_frames_remaining = 0
         self._track_ended = False
+        self._leading_done = False
 
 
 # ─── Multiband Broadcast Compressor ──────────────────────────────────────

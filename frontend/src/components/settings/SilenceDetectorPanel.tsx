@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import { useToast } from '../../lib/ToastContext';
+import { useI18n } from '../../lib/I18nContext';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -211,6 +213,8 @@ interface SilenceDetectorPanelProps {
 }
 
 export function SilenceDetectorPanel({ onClose }: SilenceDetectorPanelProps) {
+  const { toast } = useToast();
+  const { dict } = useI18n();
   const [settings, setSettings] = useState<SilenceDetectorSettings>({
     enabled: false,
     length_sec: 120,
@@ -271,7 +275,7 @@ export function SilenceDetectorPanel({ onClose }: SilenceDetectorPanelProps) {
       setTimeout(() => setSaved(false), 2000);
     } catch (err) {
       console.error('[SilenceDetector] Failed to save settings:', err);
-      alert('Error saving settings');
+      toast({ type: 'error', message: 'Error saving settings' });
     } finally {
       setSaving(false);
     }
@@ -289,14 +293,14 @@ export function SilenceDetectorPanel({ onClose }: SilenceDetectorPanelProps) {
     <div className="text-studio-text">
       {/* ─── Silence Detector Settings ─── */}
       <SectionHeader
-        title="Silence Detector"
-        description="Define actions to be taken on silence (when nothing is playing in the playlist)"
+        title={dict.settingsSilence.title}
+        description={dict.settingsSilence.description}
       />
 
       <div className="p-4 space-y-5">
         {/* Enable Toggle */}
         <div className="flex items-center justify-between">
-          <label className="text-xs text-studio-text-dim font-medium">Silence Detector</label>
+          <label className="text-xs text-studio-text-dim font-medium">{dict.settingsSilence.title}</label>
           <label className="relative inline-flex items-center cursor-pointer">
             <input
               type="checkbox"
@@ -317,52 +321,52 @@ export function SilenceDetectorPanel({ onClose }: SilenceDetectorPanelProps) {
           <>
             {/* Detect when paused */}
             <CheckboxField
-              label="Detect silence also when paused"
+              label={dict.settingsSilence.detectPaused}
               checked={settings.detect_when_paused}
               onChange={(v) => setSettings((s) => ({ ...s, detect_when_paused: v }))}
-              tooltip="When enabled, silence detection will also work when the player is paused (not just when playing)"
+              tooltip={dict.settingsSilence.detectPausedTip}
             />
 
             {/* Detect when stopped */}
             <CheckboxField
-              label="Detect silence also when stopped"
+              label={dict.settingsSilence.detectStopped}
               checked={settings.detect_when_stopped}
               onChange={(v) => setSettings((s) => ({ ...s, detect_when_stopped: v }))}
-              tooltip="When enabled, silence detection will also work when the player is stopped (queue is empty). Useful to auto-load an auxiliary playlist when nothing is playing"
+              tooltip={dict.settingsSilence.detectStoppedTip}
             />
 
             {/* Length of Silence */}
             <SliderField
-              label="Length of Silence"
+              label={dict.settingsSilence.lengthLabel}
               value={settings.length_sec}
               onChange={(v) => setSettings((s) => ({ ...s, length_sec: v }))}
               min={1}
               max={600}
               step={5}
               unit="s"
-              tooltip="How long the audio level must be below the threshold before triggering an action"
+              tooltip={dict.settingsSilence.lengthTip}
             />
 
             {/* Silence Threshold */}
             <DbInputField
-              label="Silence Threshold"
+              label={dict.settingsSilence.thresholdLabel}
               value={settings.threshold_db}
               onChange={(v) => setSettings((s) => ({ ...s, threshold_db: v }))}
-              tooltip="Sound level threshold in dB. If the output level is below this, it's considered silence"
+              tooltip={dict.settingsSilence.thresholdTip}
             />
 
             {/* Action */}
             <div>
-              <label className="block text-xs text-studio-text-dim mb-1">Action upon silence detection</label>
+              <label className="block text-xs text-studio-text-dim mb-1">{dict.settingsSilence.actionLabel}</label>
               <select
                 value={settings.action}
                 onChange={(e) => setSettings((s) => ({ ...s, action: e.target.value }))}
                 className="w-full px-3 py-2 text-xs rounded bg-studio-surface-2 border border-studio-border
                            text-studio-text focus:outline-none focus:border-studio-accent"
               >
-                <option value="play_next_track">Play next track</option>
-                <option value="repeat_playlist">Repeat playlist</option>
-                <option value="load_auxiliary_playlist">Load auxiliary playlist</option>
+                <option value="play_next_track">{dict.settingsSilence.actionPlayNext}</option>
+                <option value="repeat_playlist">{dict.settingsSilence.actionRepeat}</option>
+                <option value="load_auxiliary_playlist">{dict.settingsSilence.actionLoadAux}</option>
               </select>
             </div>
 
@@ -371,41 +375,41 @@ export function SilenceDetectorPanel({ onClose }: SilenceDetectorPanelProps) {
               <div className="space-y-4 pl-2 border-l-2 border-studio-accent/30">
                 {/* Auxiliary Playlist Selector */}
                 <div>
-                  <label className="block text-xs text-studio-text-dim mb-1">Auxiliary playlist</label>
+                  <label className="block text-xs text-studio-text-dim mb-1">{dict.settingsSilence.auxPlaylistLabel}</label>
                   <select
                     value={settings.aux_playlist_id || ''}
                     onChange={(e) => setSettings((s) => ({ ...s, aux_playlist_id: e.target.value || null }))}
                     className="w-full px-3 py-2 text-xs rounded bg-studio-surface-2 border border-studio-border
                                text-studio-text focus:outline-none focus:border-studio-accent"
                   >
-                    <option value="">Select a playlist...</option>
+                    <option value="">{dict.settingsSilence.selectPlaylist}</option>
                     {playlists.map((pl) => (
                       <option key={pl.id} value={pl.id}>
-                        {pl.name} ({pl.track_count} tracks)
+                        {pl.name} ({pl.track_count})
                       </option>
                     ))}
                   </select>
                   {playlists.length === 0 && (
                     <p className="text-[10px] text-studio-text-dim/60 mt-1">
-                      No playlists found. Create one in the Saved Playlists panel.
+                      {dict.settingsSilence.noPlaylists}
                     </p>
                   )}
                 </div>
 
                 {/* Always load aux if main empty */}
                 <CheckboxField
-                  label="Always load auxiliary playlist if main playlist is empty"
+                  label={dict.settingsSilence.alwaysLoadAux}
                   checked={settings.always_load_aux_if_empty}
                   onChange={(v) => setSettings((s) => ({ ...s, always_load_aux_if_empty: v }))}
-                  tooltip="If the main playlist is empty when silence is detected, the auxiliary playlist will be loaded"
+                  tooltip={dict.settingsSilence.alwaysLoadAuxTip}
                 />
 
                 {/* Shuffle aux before insert */}
                 <CheckboxField
-                  label="Shuffle the auxiliary playlist before inserting"
+                  label={dict.settingsSilence.shuffleAux}
                   checked={settings.shuffle_aux_before_insert}
                   onChange={(v) => setSettings((s) => ({ ...s, shuffle_aux_before_insert: v }))}
-                  tooltip="Randomize the order of tracks from the auxiliary playlist before adding them to the queue"
+                  tooltip={dict.settingsSilence.shuffleAuxTip}
                 />
               </div>
             )}
@@ -421,28 +425,27 @@ export function SilenceDetectorPanel({ onClose }: SilenceDetectorPanelProps) {
                      disabled:opacity-40 disabled:cursor-not-allowed
                      transition-colors"
         >
-          {saving ? 'Saving...' : saved ? '✓ Saved!' : 'Save Settings'}
+          {saving ? dict.settingsMic.saving : saved ? dict.settingsMic.saved : dict.settingsMic.saveBtn}
         </button>
       </div>
 
       {/* ─── Info Section ─── */}
       <SectionHeader
-        title="About Silence Detector"
-        description="The silence detector checks the output sound level and if it's below the defined threshold, it will perform an action."
+        title={dict.settingsSilence.aboutTitle}
+        description={dict.settingsSilence.aboutDesc}
       />
 
       <div className="px-4 py-3 space-y-2">
         <p className="text-[10px] text-studio-text-dim/70 leading-relaxed">
-          <strong className="text-studio-text-dim">How it works:</strong> The engine monitors the audio output level in real-time.
-          If the level stays below the configured threshold for the specified duration, the configured action is triggered.
+          <strong className="text-studio-text-dim">{dict.settingsSilence.howItWorks}</strong> {dict.settingsSilence.howItWorksBody}
         </p>
         <p className="text-[10px] text-studio-text-dim/70 leading-relaxed">
-          <strong className="text-studio-text-dim">Actions:</strong>
+          <strong className="text-studio-text-dim">{dict.settingsSilence.actionsHeading}</strong>
         </p>
         <ul className="text-[10px] text-studio-text-dim/70 leading-relaxed list-disc list-inside space-y-1">
-          <li><strong className="text-studio-text-dim">Play next track</strong> — Skips to the next track in the queue</li>
-          <li><strong className="text-studio-text-dim">Repeat playlist</strong> — Restarts the current playlist from the beginning</li>
-          <li><strong className="text-studio-text-dim">Load auxiliary playlist</strong> — Loads a saved playlist into the queue</li>
+          <li><strong className="text-studio-text-dim">{dict.settingsSilence.actionPlayNext}</strong> — {dict.settingsSilence.actionPlayNextDesc}</li>
+          <li><strong className="text-studio-text-dim">{dict.settingsSilence.actionRepeat}</strong> — {dict.settingsSilence.actionRepeatDesc}</li>
+          <li><strong className="text-studio-text-dim">{dict.settingsSilence.actionLoadAux}</strong> — {dict.settingsSilence.actionLoadAuxDesc}</li>
         </ul>
       </div>
     </div>

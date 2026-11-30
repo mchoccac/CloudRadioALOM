@@ -18,6 +18,11 @@ export interface TrackStatus {
   relay_status: string;
   broadcast_enabled?: boolean;
   vu_level: number;
+  vu_left?: number;
+  vu_right?: number;
+  clip_detected?: boolean;
+  momentary_lufs?: number;
+  active_carts?: string[];
   queue_position: number;
   queue_length: number;
   current_index: number;
@@ -36,6 +41,8 @@ export interface QueueItem {
   is_scheduled: boolean;
   voice_track_id?: string;
   file_type?: string;
+  color_hex?: string;
+  intro_ms?: number;
 }
 
 /** A cart wall cell */
@@ -77,6 +84,7 @@ export interface SchedulerEvent {
   dtmf_enabled: boolean;
   dtmf_sequence: string;
   dtmf_only: boolean;
+  sort_order?: number;
   created_at: string;
   updated_at: string;
 }

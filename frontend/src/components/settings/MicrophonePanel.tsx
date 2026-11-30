@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { useToast } from '../../lib/ToastContext';
+import { useI18n } from '../../lib/I18nContext';
 
 // Hardcoded API base for local dev matching other components
 const API_BASE = 'http://localhost:8000';
@@ -31,6 +33,8 @@ interface MicrophonePanelProps {
 }
 
 export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
+  const { toast } = useToast();
+  const { dict, t } = useI18n();
   const [settings, setSettings] = useState<MicrophoneSettings>({
     ducking_level: 0.2,
     mic_amplifier: 1.0,
@@ -126,12 +130,12 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
     setSaved(false);
 
     const ok = await saveToBackend(settings);
-    if (!ok) alert('Error saving settings');
+    if (!ok) toast({ type: 'error', message: dict.settingsMic.saveError });
     setSaving(false);
   };
 
   if (loading) {
-    return <div className="p-4 text-studio-text-dim text-sm">Loading settings...</div>;
+    return <div className="p-4 text-studio-text-dim text-sm">{dict.settingsMic.loading}</div>;
   }
 
   return (
@@ -140,8 +144,8 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
         
         {/* ─── Global Settings ─── */}
         <SectionHeader 
-          title="Global Settings" 
-          description="These settings apply to the browser microphone when activated."
+          title={dict.settingsMic.title} 
+          description={dict.settingsMic.description}
         />
         
         <div className="p-4 space-y-5">
@@ -150,9 +154,9 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
           <div className="space-y-1.5">
             <div className="flex justify-between items-end">
               <label className="text-xs font-semibold text-studio-accent">
-                Music Ducking Level: {(settings.ducking_level * 100).toFixed(0)}%
+                {t(dict.settingsMic.duckingLabel, { pct: (settings.ducking_level * 100).toFixed(0) })}
               </label>
-              <span className="text-[10px] text-studio-text-dim">0% = Mute</span>
+              <span className="text-[10px] text-studio-text-dim">{dict.settingsMic.muteHint}</span>
             </div>
               <input
                 type="range"
@@ -168,7 +172,7 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
                 }}
               />
             <p className="text-[10px] text-studio-text-dim">
-              Controls how much the music volume drops while the microphone is active.
+              {dict.settingsMic.duckingDesc}
             </p>
           </div>
 
@@ -176,7 +180,7 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
           <div className="space-y-1.5 pt-2 border-t border-studio-border/30">
             <div className="flex justify-between items-end">
               <label className="text-xs font-semibold text-studio-accent">
-                Microphone Amplifier: {settings.mic_amplifier.toFixed(1)}x
+                {t(dict.settingsMic.ampLabel, { val: settings.mic_amplifier.toFixed(1) })}
               </label>
             </div>
               <input
@@ -193,7 +197,7 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
                 }}
               />
             <p className="text-[10px] text-studio-text-dim">
-              Boost your voice volume before broadcasting. Use with caution to avoid distortion.
+              {dict.settingsMic.ampDesc}
             </p>
           </div>
 
@@ -211,11 +215,11 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
                 }}
               />
               <span className="text-xs text-studio-text group-hover:text-studio-accent transition-colors">
-                Push-to-Talk Mode
+                {dict.settingsMic.pttLabel}
               </span>
             </label>
             <p className="text-[10px] text-studio-text-dim mt-1 ml-5.5">
-              If checked, the MIC button only activates while you hold it down. Otherwise, it acts as a toggle switch.
+              {dict.settingsMic.pttDesc}
             </p>
           </div>
 
@@ -229,14 +233,14 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
           onClick={resetToDefault}
           className="px-3 py-1.5 text-xs text-studio-text-dim hover:text-studio-text transition-colors"
         >
-          Default
+          {dict.settingsMic.defaultBtn}
         </button>
         <div className="flex justify-end gap-2">
           <button
             onClick={onClose}
             className="px-4 py-1.5 text-xs text-studio-text-dim hover:text-studio-text transition-colors"
           >
-            Close
+            {dict.common.close}
           </button>
         <button
           onClick={saveSettings}
@@ -247,7 +251,7 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
               : 'bg-studio-accent text-white hover:bg-studio-accent/90'
           }`}
         >
-          {saving ? 'Saving...' : saved ? '✓ Saved!' : 'Save Settings'}
+          {saving ? dict.settingsMic.saving : saved ? dict.settingsMic.saved : dict.settingsMic.saveBtn}
         </button>
         </div>
       </div>

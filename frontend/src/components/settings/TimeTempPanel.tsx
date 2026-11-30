@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { Clock, Mic, Play, Loader2, CheckCircle2, AlertCircle, Eye, EyeOff, Download, Trash2, Check, Search } from 'lucide-react';
+import { useToast } from '../../lib/ToastContext';
+import { useI18n } from '../../lib/I18nContext';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -115,6 +117,8 @@ const PREDEFINED_PHRASES = [
 interface TimeTempPanelProps { onClose: () => void; }
 
 export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
+  const { toast } = useToast();
+  const { dict, t } = useI18n();
   const [config, setConfig] = useState<TimeTempConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -159,8 +163,8 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
     try {
       const res = await fetch(`${API_BASE}/api/tts/voices/install?voice=${encodeURIComponent(voiceName)}`, { method: 'POST' });
       if (res.ok) { await fetchVoices(); }
-      else { const data = await res.json(); alert(`Error installing voice: ${data.detail || 'Unknown error'}`); }
-    } catch (err) { console.error('[TimeTemp] Failed to install voice:', err); alert('Network error installing voice'); }
+      else { const data = await res.json(); toast({ type: 'error', message: `Error installing voice: ${data.detail || 'Unknown error'}` }); }
+    } catch (err) { console.error('[TimeTemp] Failed to install voice:', err); toast({ type: 'error', message: 'Network error installing voice' }); }
     finally { setDownloading(null); }
   };
 
@@ -249,7 +253,7 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
       const updated = await res.json();
       setConfig(updated); setSaved(true);
       setTimeout(() => setSaved(false), 2000);
-    } catch (err) { console.error('[TimeTemp] Failed to save settings:', err); alert('Error saving settings'); }
+    } catch (err) { console.error('[TimeTemp] Failed to save settings:', err); toast({ type: 'error', message: 'Error saving settings' }); }
     finally { setSaving(false); }
   };
 
@@ -299,7 +303,7 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
 
   return (
     <div className="text-studio-text">
-      <SectionHeader title="Time & Temperature Announcer" description="Automatically announce the current time and weather using Text-to-Speech" />
+      <SectionHeader title={dict.settingsTimeTemp.headerTitle} description={dict.settingsTimeTemp.headerDesc} />
 
       {/* ─── Tab Switcher ─── */}
       <div className="flex items-center gap-2 px-3 pt-2 shrink-0 border-b border-studio-border/30">
@@ -307,20 +311,20 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
           className={`flex items-center gap-2 text-[11px] font-semibold px-3 py-1.5 rounded-t-lg transition-all ${
             activeTab === 'settings'
               ? 'bg-studio-surface text-indigo-400 shadow-[inset_0_-2px_0_#818CF8]'
-              : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-white hover:bg-studio-surface'
-          }`}>⚙️ ANNOUNCER SETTINGS</button>
+              : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-studio-text hover:bg-studio-surface'
+          }`}>⚙️ {dict.settingsTimeTemp.settingsTab.toUpperCase()}</button>
         <button onClick={() => setActiveTab('voices')}
           className={`flex items-center gap-2 text-[11px] font-semibold px-3 py-1.5 rounded-t-lg transition-all ${
             activeTab === 'voices'
               ? 'bg-studio-surface text-amber-400 shadow-[inset_0_-2px_0_#FBBF24]'
-              : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-white hover:bg-studio-surface'
-          }`}>🗣️ TTS VOICE SELECTION</button>
+              : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-studio-text hover:bg-studio-surface'
+          }`}>🗣️ {dict.settingsTimeTemp.voicesTab.toUpperCase()}</button>
         <button onClick={() => setActiveTab('phrases')}
           className={`flex items-center gap-2 text-[11px] font-semibold px-3 py-1.5 rounded-t-lg transition-all ${
             activeTab === 'phrases'
               ? 'bg-studio-surface text-emerald-400 shadow-[inset_0_-2px_0_#34D399]'
-              : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-white hover:bg-studio-surface'
-          }`}>🏗️ PHRASE BUILDERS</button>
+              : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-studio-text hover:bg-studio-surface'
+          }`}>🏗️ {dict.settingsTimeTemp.phrasesTab.toUpperCase()}</button>
       </div>
 
       {/* ─── Tab Content ─── */}
@@ -331,16 +335,16 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
             ════════════════════════════════════════════════════════════════ */}
         <div className={activeTab !== 'settings' ? 'hidden' : ''}>
           <div className="p-4 space-y-4">
-            <ToggleField label="Enable Time & Temp Announcer" checked={enabled} onChange={setEnabled}
-              description="When enabled, scheduled announcements will be played on air" />
+            <ToggleField label={dict.settingsTimeTemp.enableLabel} checked={enabled} onChange={setEnabled}
+              description={dict.settingsTimeTemp.enableDesc} />
 
             {enabled && (<>
               {/* API Key */}
               <div className="space-y-1.5 pt-2 border-t border-studio-border/30">
-                <label className="text-xs font-semibold text-studio-accent">OpenWeatherMap API Key</label>
+                <label className="text-xs font-semibold text-studio-accent">{dict.settingsTimeTemp.apiKeyLabel}</label>
                 <div className="relative">
                   <input type={showApiKey ? 'text' : 'password'} value={apiKey} onChange={(e) => setApiKey(e.target.value)}
-                    placeholder="Enter your API key..."
+                    placeholder={dict.settingsTimeTemp.apiKeyPlaceholder}
                     className="w-full px-3 py-2 pr-10 text-xs rounded bg-studio-surface-2 border border-studio-border text-studio-text placeholder:text-studio-text-dim/30 focus:outline-none focus:border-studio-accent font-mono" />
                   <button onClick={() => setShowApiKey(!showApiKey)}
                     className="absolute right-2 top-1/2 -translate-y-1/2 text-studio-text-dim hover:text-studio-text transition-colors" tabIndex={-1}>
@@ -348,85 +352,85 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
                   </button>
                 </div>
                 <p className="text-[10px] text-studio-text-dim/60">
-                  Get a free API key at <a href="https://openweathermap.org/api" target="_blank" rel="noopener noreferrer" className="text-studio-accent hover:underline">openweathermap.org</a>
+                  {dict.settingsTimeTemp.apiKeyHelpPrefix} <a href="https://openweathermap.org/api" target="_blank" rel="noopener noreferrer" className="text-studio-accent hover:underline">openweathermap.org</a>
                 </p>
               </div>
 
               {/* Location */}
               <div className="space-y-2 pt-2 border-t border-studio-border/30">
-                <label className="text-xs font-semibold text-studio-accent">📍 Location</label>
+                <label className="text-xs font-semibold text-studio-accent">{dict.settingsTimeTemp.locationLabel}</label>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="col-span-3">
-                    <label className="text-[9px] text-studio-text-dim/60 block mb-0.5">City Name</label>
+                    <label className="text-[9px] text-studio-text-dim/60 block mb-0.5">{dict.settingsTimeTemp.cityName}</label>
                     <input type="text" value={cityName} onChange={(e) => setCityName(e.target.value)} placeholder="Cobán"
                       className="w-full px-2.5 py-1.5 text-[10px] rounded bg-studio-surface-2 border border-studio-border text-studio-text placeholder:text-studio-text-dim/30 focus:outline-none focus:border-studio-accent" />
                   </div>
                   <div>
-                    <label className="text-[9px] text-studio-text-dim/60 block mb-0.5">Latitude</label>
+                    <label className="text-[9px] text-studio-text-dim/60 block mb-0.5">{dict.settingsTimeTemp.latitude}</label>
                     <input type="number" step="0.01" value={lat} onChange={(e) => setLat(parseFloat(e.target.value) || 0)} placeholder="15.47"
                       className="w-full px-2.5 py-1.5 text-[10px] rounded bg-studio-surface-2 border border-studio-border text-studio-text placeholder:text-studio-text-dim/30 focus:outline-none focus:border-studio-accent font-mono" />
                   </div>
                   <div>
-                    <label className="text-[9px] text-studio-text-dim/60 block mb-0.5">Longitude</label>
+                    <label className="text-[9px] text-studio-text-dim/60 block mb-0.5">{dict.settingsTimeTemp.longitude}</label>
                     <input type="number" step="0.01" value={lon} onChange={(e) => setLon(parseFloat(e.target.value) || 0)} placeholder="-90.37"
                       className="w-full px-2.5 py-1.5 text-[10px] rounded bg-studio-surface-2 border border-studio-border text-studio-text placeholder:text-studio-text-dim/30 focus:outline-none focus:border-studio-accent font-mono" />
                   </div>
                 </div>
-                <p className="text-[9px] text-studio-text-dim/50">Coordinates for weather lookup. Default: Cobán, Alta Verapaz, Guatemala (15.47, -90.37)</p>
+                <p className="text-[9px] text-studio-text-dim/50">{dict.settingsTimeTemp.coordsHelp}</p>
               </div>
 
               {/* Phrase Template */}
               <div className="pt-2 border-t border-studio-border/30">
-                <label className="text-xs font-semibold text-studio-accent">📝 Phrase Template (English)</label>
+                <label className="text-xs font-semibold text-studio-accent">{dict.settingsTimeTemp.templateLabel}</label>
                 <p className="text-[10px] text-studio-text-dim/60 mb-2">
-                  Customize the announcement phrase using placeholders:
-                  <code className="text-studio-accent text-[9px] mx-1">%H%</code>hour,
-                  <code className="text-studio-accent text-[9px] mx-1">%M%</code>minute,
-                  <code className="text-studio-accent text-[9px] mx-1">%T%</code>temperature °C
+                  {dict.settingsTimeTemp.templateHelp}
+                  <code className="text-studio-accent text-[9px] mx-1">%H%</code>{dict.settingsTimeTemp.hourUnit},
+                  <code className="text-studio-accent text-[9px] mx-1">%M%</code>{dict.settingsTimeTemp.minuteUnit},
+                  <code className="text-studio-accent text-[9px] mx-1">%T%</code>{dict.settingsTimeTemp.tempUnit}
                 </p>
                 <textarea value={template} onChange={(e) => setTemplate(e.target.value)} rows={2}
                   className="w-full px-2.5 py-1.5 text-[10px] rounded font-mono bg-studio-surface-2 border border-studio-border text-studio-text placeholder:text-studio-text-dim/30 resize-y focus:outline-none focus:border-studio-accent"
                   placeholder="It is %H%:%M% and the temperature is %T% degrees" />
                 <p className="text-[10px] text-studio-text-dim/50 mt-1">
-                  English template. Use the <strong>PHRASE BUILDERS</strong> tab for predefined options.
+                  {dict.settingsTimeTemp.templateHintBefore} <strong>{dict.settingsTimeTemp.phrasesTab.toUpperCase()}</strong> {dict.settingsTimeTemp.templateHintAfter}
                 </p>
               </div>
 
               {/* Template Translation */}
               <div className="pt-2 border-t border-studio-border/30">
-                <label className="text-xs font-semibold text-studio-accent">🌐 Translation (optional)</label>
+                <label className="text-xs font-semibold text-studio-accent">{dict.settingsTimeTemp.translationLabel}</label>
                 <p className="text-[10px] text-studio-text-dim/60 mb-2">
-                  If empty, the English template will be used. Otherwise, this translation is spoken.
+                  {dict.settingsTimeTemp.translationDesc}
                 </p>
                 <textarea value={templateTranslation} onChange={(e) => setTemplateTranslation(e.target.value)} rows={2}
                   className="w-full px-2.5 py-1.5 text-[10px] rounded font-mono bg-studio-surface-2 border border-studio-border text-studio-text placeholder:text-studio-text-dim/30 resize-y focus:outline-none focus:border-studio-accent"
                   placeholder="Son las %H%:%M% y la temperatura es %T% grados" />
                 <p className="text-[10px] text-studio-text-dim/50 mt-1">
-                  Example: <code className="text-studio-accent text-[9px]">Son las %H%:%M% y la temperatura es %T% grados</code>
+                  {dict.settingsTimeTemp.exampleLabel} <code className="text-studio-accent text-[9px]">Son las %H%:%M% y la temperatura es %T% grados</code>
                 </p>
               </div>
 
               {/* Ducking Level */}
               <div className="pt-2 border-t border-studio-border/30">
-                <SliderField label="Ducking Level" value={duckingLevel} onChange={setDuckingLevel} min={0.1} max={1.0} step={0.05}
+                <SliderField label={dict.settingsTimeTemp.duckingLabel} value={duckingLevel} onChange={setDuckingLevel} min={0.1} max={1.0} step={0.05}
                   displayValue={`${(duckingLevel * 100).toFixed(0)}%`}
-                  tooltip="How much the main track volume drops during the announcement. 100% = complete silence" />
-                <p className="text-[10px] text-studio-text-dim/60 mt-1">Controls how much the music volume drops while the TTS announcement is playing.</p>
+                  tooltip={dict.settingsTimeTemp.duckingTip} />
+                <p className="text-[10px] text-studio-text-dim/60 mt-1">{dict.settingsTimeTemp.duckingDesc}</p>
               </div>
 
               {/* Fade Duration */}
               <div className="pt-2 border-t border-studio-border/30">
-                <SliderField label="Fade Duration" value={fadeDurationMs} onChange={setFadeDurationMs} min={50} max={2000} step={50} unit="ms"
-                  tooltip="Duration of the volume fade-in and fade-out when the announcement starts/ends" />
-                <p className="text-[10px] text-studio-text-dim/60 mt-1">Duration of the smooth volume transition when the announcement starts and ends.</p>
+                <SliderField label={dict.settingsTimeTemp.fadeLabel} value={fadeDurationMs} onChange={setFadeDurationMs} min={50} max={2000} step={50} unit="ms"
+                  tooltip={dict.settingsTimeTemp.fadeTip} />
+                <p className="text-[10px] text-studio-text-dim/60 mt-1">{dict.settingsTimeTemp.fadeDesc}</p>
               </div>
 
               {/* Bed Volume */}
               <div className="pt-2 border-t border-studio-border/30">
-                <SliderField label="Background Music (Bed) Volume" value={bedVolume} onChange={setBedVolume} min={0.0} max={1.0} step={0.05}
+                <SliderField label={dict.settingsTimeTemp.bedVolLabel} value={bedVolume} onChange={setBedVolume} min={0.0} max={1.0} step={0.05}
                   displayValue={`${(bedVolume * 100).toFixed(0)}%`}
-                  tooltip="Volume level of the background music bed that plays underneath the TTS voice" />
-                <p className="text-[10px] text-studio-text-dim/60 mt-1">Volume of the background music that plays underneath the voice announcement.</p>
+                  tooltip={dict.settingsTimeTemp.bedVolTip} />
+                <p className="text-[10px] text-studio-text-dim/60 mt-1">{dict.settingsTimeTemp.bedVolDesc}</p>
               </div>
             </>)}
           </div>
@@ -440,7 +444,7 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
             {config && (
               <div className="flex items-center gap-2 px-3 py-2 rounded bg-studio-surface-2/50 border border-studio-border/50">
                 <span className="text-[10px] text-studio-text-dim/70">🎤</span>
-                <span className="text-[10px] text-studio-text-dim">Active: <strong className="text-studio-text">{config.tts_voice}</strong></span>
+                <span className="text-[10px] text-studio-text-dim">{dict.settingsTimeTemp.activeVoicePrefix} <strong className="text-studio-text">{config.tts_voice}</strong></span>
               </div>
             )}
 
@@ -450,14 +454,14 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
               <div className="space-y-3">
                 <div className="relative">
                   <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3 h-3 text-studio-text-dim/50" />
-                  <input type="text" value={voiceSearch} onChange={(e) => setVoiceSearch(e.target.value)} placeholder="Search voices..."
+                  <input type="text" value={voiceSearch} onChange={(e) => setVoiceSearch(e.target.value)} placeholder={dict.settingsTimeTemp.searchVoicesPlaceholder}
                     className="w-full pl-7 pr-3 py-1.5 text-[10px] rounded bg-studio-surface-2 border border-studio-border text-studio-text placeholder:text-studio-text-dim/30 focus:outline-none focus:border-studio-accent" />
                 </div>
 
                 {voices.installed.length > 0 && (
                   <div>
                     <h4 className="text-[10px] font-bold text-studio-text-dim uppercase tracking-wider mb-1.5 flex items-center gap-1">
-                      <Check className="w-3 h-3 text-green-400" /> Installed ({voices.installed.length})
+                      <Check className="w-3 h-3 text-green-400" /> {t(dict.settingsTimeTemp.installedVoices, { count: voices.installed.length })}
                     </h4>
                     <div className="space-y-1">
                       {voices.installed.filter((v) => !voiceSearch || v.voice.toLowerCase().includes(voiceSearch.toLowerCase()) || v.language.toLowerCase().includes(voiceSearch.toLowerCase()) || v.speaker.toLowerCase().includes(voiceSearch.toLowerCase()))
@@ -477,13 +481,13 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
                               </div>
                               <div className="flex items-center gap-1 flex-shrink-0 ml-2">
                                 {isActive ? (
-                                  <span className="text-[9px] text-green-400 font-medium flex items-center gap-0.5"><Check className="w-2.5 h-2.5" /> Active</span>
+                                  <span className="text-[9px] text-green-400 font-medium flex items-center gap-0.5"><Check className="w-2.5 h-2.5" /> {dict.settingsTimeTemp.active}</span>
                                 ) : (
                                   <button onClick={() => handleSelectVoice(v.voice)}
-                                    className="px-2 py-0.5 text-[9px] rounded bg-studio-accent/20 text-studio-accent hover:bg-studio-accent/30 transition-colors">Select</button>
+                                    className="px-2 py-0.5 text-[9px] rounded bg-studio-accent/20 text-studio-accent hover:bg-studio-accent/30 transition-colors">{dict.settingsTimeTemp.select}</button>
                                 )}
                                 <button onClick={() => handleDeleteVoice(v.voice)}
-                                  className="p-1 rounded text-studio-text-dim/50 hover:text-red-400 hover:bg-red-500/10 transition-colors" title="Delete voice">
+                                  className="p-1 rounded text-studio-text-dim/50 hover:text-red-400 hover:bg-red-500/10 transition-colors" title={dict.settingsTimeTemp.deleteVoice}>
                                   <Trash2 className="w-3 h-3" />
                                 </button>
                               </div>
@@ -497,7 +501,7 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
                 {voices.available.length > 0 && (
                   <div>
                     <h4 className="text-[10px] font-bold text-studio-text-dim uppercase tracking-wider mb-1.5 flex items-center gap-1">
-                      <Download className="w-3 h-3 text-amber-400" /> Available ({voices.available.length})
+                      <Download className="w-3 h-3 text-amber-400" /> {t(dict.settingsTimeTemp.available, { count: voices.available.length })}
                     </h4>
                     {(() => {
                       const grouped: Record<string, typeof voices.available> = {};
@@ -517,7 +521,7 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
                                 </div>
                                 <button onClick={() => handleInstallVoice(v.voice)} disabled={downloading === v.voice}
                                   className="flex items-center gap-1 px-2 py-0.5 text-[9px] rounded bg-amber-500/15 text-amber-400 border border-amber-500/20 hover:bg-amber-500/25 hover:border-amber-500/30 disabled:opacity-50 disabled:cursor-wait transition-colors flex-shrink-0 ml-2">
-                                  {downloading === v.voice ? <><Loader2 className="w-2.5 h-2.5 animate-spin" /> Downloading...</> : <><Download className="w-2.5 h-2.5" /> Install</>}
+                                  {downloading === v.voice ? <><Loader2 className="w-2.5 h-2.5 animate-spin" /> {dict.settingsTimeTemp.downloading}</> : <><Download className="w-2.5 h-2.5" /> {dict.settingsTimeTemp.install}</>}
                                 </button>
                               </div>
                             ))}
@@ -529,14 +533,14 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
                 )}
 
                 {voices.installed.length === 0 && voices.available.length === 0 && (
-                  <div className="text-center py-4"><p className="text-[10px] text-studio-text-dim/50">No voices found</p></div>
+                  <div className="text-center py-4"><p className="text-[10px] text-studio-text-dim/50">{dict.settingsTimeTemp.noVoices}</p></div>
                 )}
               </div>
             ) : (
               <div className="text-center py-4">
-                <p className="text-[10px] text-red-400/70">Failed to load voices</p>
+                <p className="text-[10px] text-red-400/70">{dict.settingsTimeTemp.failedVoices}</p>
                 <button onClick={() => { setVoicesLoading(true); fetchVoices(); }}
-                  className="text-[9px] text-studio-accent hover:underline mt-1">Retry</button>
+                  className="text-[9px] text-studio-accent hover:underline mt-1">{dict.settingsTimeTemp.retry}</button>
               </div>
             )}
           </div>
@@ -548,25 +552,28 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
         <div className={activeTab !== 'phrases' ? 'hidden' : ''}>
           <div className="p-4 space-y-3">
             <p className="text-[10px] text-studio-text-dim/60 mb-2">
-              Select a predefined phrase template. The English template and its Spanish translation
-              will be applied automatically. You can then customize them in the SETTINGS tab.
+              {dict.settingsTimeTemp.phrasesHint}
             </p>
             <div className="space-y-2">
-              {PREDEFINED_PHRASES.map((phrase) => (
+              {PREDEFINED_PHRASES.map((phrase) => {
+                const descKey = `phraseDesc${phrase.id}` as keyof typeof dict.settingsTimeTemp;
+                const localizedDesc = (dict.settingsTimeTemp[descKey] as string) || phrase.description;
+                return (
                 <div key={phrase.id}
                   className="px-3 py-2 rounded bg-studio-surface-2/30 border border-studio-border/30 hover:border-studio-accent/50 transition-colors cursor-pointer"
                   onClick={() => handleUsePhrase(phrase)}>
                   <div className="flex items-center justify-between mb-1">
-                    <span className="text-[10px] font-semibold text-studio-text-dim">{phrase.description}</span>
+                    <span className="text-[10px] font-semibold text-studio-text-dim">{localizedDesc}</span>
                     <button onClick={(e) => { e.stopPropagation(); handleUsePhrase(phrase); }}
                       className="px-2 py-0.5 text-[9px] rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/30 transition-colors">
-                      Use
+                      {dict.settingsTimeTemp.usePhrase}
                     </button>
                   </div>
                   <p className="text-[9px] text-studio-text-dim/70 font-mono mb-0.5">EN: {phrase.template}</p>
                   <p className="text-[9px] text-studio-accent/80 font-mono">ES: {phrase.translation}</p>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
@@ -577,43 +584,57 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
         <button onClick={handleSave} disabled={saving}
           className="flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium rounded bg-studio-accent text-white hover:bg-studio-accent/90 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
           {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : saved ? <Check className="w-3.5 h-3.5" /> : <span>💾</span>}
-          {saving ? 'Saving...' : saved ? 'Saved!' : 'Save Settings'}
+          {saving ? dict.settingsTimeTemp.saving : saved ? dict.settingsTimeTemp.saved : dict.settingsTimeTemp.saveBtn}
         </button>
         <button onClick={handleResetDefaults}
           className="flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium rounded bg-studio-surface-2 text-studio-text-dim border border-studio-border hover:bg-studio-surface-2/80 hover:text-studio-text transition-colors">
           <span className="text-sm">&#x21BA;</span>
-          Reset to Defaults
+          {dict.settingsTimeTemp.resetDefaults}
         </button>
         <button onClick={handleTrigger} disabled={triggering || !enabled}
           className="flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold rounded transition-all duration-200 bg-amber-500/20 text-amber-400 border border-amber-500/30 hover:bg-amber-500/30 hover:border-amber-500/50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-amber-500/20 disabled:hover:border-amber-500/30">
-          {triggering ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Generating...</>
+          {triggering ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> {dict.settingsTimeTemp.generating}</>
             : triggerResult === 'success' ? <><CheckCircle2 className="w-3.5 h-3.5 text-green-400" /> {triggerMessage || '✓ Triggered!'}</>
             : triggerResult === 'error' ? <><AlertCircle className="w-3.5 h-3.5 text-red-400" /> {triggerMessage || 'Failed'}</>
-            : <><Mic className="w-3.5 h-3.5" /><Play className="w-3 h-3" /> Manual Test</>}
+            : <><Mic className="w-3.5 h-3.5" /><Play className="w-3 h-3" /> {dict.settingsTimeTemp.manualTest}</>}
         </button>
       </div>
 
       {!enabled && (
         <div className="px-4 pb-2">
-          <p className="text-[9px] text-amber-400/70 text-center">Enable the announcer above to use the manual test feature.</p>
+          <p className="text-[9px] text-amber-400/70 text-center">{dict.settingsTimeTemp.enableHint}</p>
         </div>
       )}
 
-      <SectionHeader title="How It Works" description="Understanding the Time & Temperature announcement system" />
+      <SectionHeader title={dict.settingsTimeTemp.bulletinTitle} description={dict.settingsTimeTemp.bulletinDesc} />
+      <div className="px-4 py-3 space-y-2">
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              const res = await fetch(`${API_BASE}/api/tts/bulletin/preview`, { method: 'POST' });
+              if (res.ok) {
+                const data = await res.json();
+                toast({ type: 'info', title: dict.settingsTimeTemp.bulletinToastTitle, message: data.script, durationMs: 9000 });
+              }
+            } catch {}
+          }}
+          className="px-3 py-1.5 text-xs font-medium rounded bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/30"
+        >
+          {dict.settingsTimeTemp.previewBulletin}
+        </button>
+      </div>
+
+      <SectionHeader title={dict.settingsTimeTemp.howItWorksTitle} description={dict.settingsTimeTemp.howItWorksDesc} />
       <div className="px-4 py-3 space-y-2">
         <p className="text-[10px] text-studio-text-dim/70 leading-relaxed">
-          <strong className="text-studio-text-dim">Data flow:</strong> The system reads the current time from the server
-          and fetches the current temperature from OpenWeatherMap. The phrase is built from your custom template
-          (English) or its translation (Spanish) and synthesized into speech using the local Piper TTS engine.
+          <strong className="text-studio-text-dim">{dict.settingsTimeTemp.howDataFlowTitle}</strong> {dict.settingsTimeTemp.howDataFlowBody}
         </p>
         <p className="text-[10px] text-studio-text-dim/70 leading-relaxed">
-          <strong className="text-studio-text-dim">Audio pipeline:</strong> When triggered, the main track volume is
-          smoothly reduced (ducking), a background music bed starts playing, and the TTS voice is layered on top.
-          After the announcement, the main track volume is restored with a smooth fade.
+          <strong className="text-studio-text-dim">{dict.settingsTimeTemp.howAudioPipelineTitle}</strong> {dict.settingsTimeTemp.howAudioPipelineBody}
         </p>
         <p className="text-[10px] text-studio-text-dim/70 leading-relaxed">
-          <strong className="text-studio-text-dim">Scheduling:</strong> You can schedule automatic announcements using
-          the Scheduler panel with action type <code className="text-studio-accent text-[9px]">say_time_temp</code>.
+          <strong className="text-studio-text-dim">{dict.settingsTimeTemp.howSchedulingTitle}</strong> {dict.settingsTimeTemp.howSchedulingBodyPrefix} <code className="text-studio-accent text-[9px]">say_time_temp</code>.
         </p>
       </div>
     </div>

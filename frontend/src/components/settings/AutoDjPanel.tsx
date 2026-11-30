@@ -3,12 +3,14 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Power, Settings2, Clock, ListOrdered, Save, RefreshCw, Layers } from 'lucide-react';
 import { useAuth } from '../../lib/AuthContext';
+import { useI18n } from '../../lib/I18nContext';
 import { AutoDJStatus, AutoDJSettings } from '../../lib/types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
   const { accessToken } = useAuth();
+  const { dict, t } = useI18n();
   
   const [status, setStatus] = useState<AutoDJStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -193,21 +195,21 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
             : 'bg-studio-surface-2 border-studio-border'
         }`}>
           <div>
-            <h3 className={`text-lg font-bold flex items-center gap-2 ${status?.enabled ? 'text-green-400' : 'text-white'}`}>
+            <h3 className={`text-lg font-bold flex items-center gap-2 ${status?.enabled ? 'text-green-400' : 'text-studio-text'}`}>
               <Power className={`w-5 h-5 ${status?.enabled ? 'animate-pulse' : ''}`} />
-              Intelligent Auto-DJ
+              {dict.settingsAutoDj.title}
             </h3>
             <p className="text-sm text-studio-text-dim mt-1">
               {status?.enabled 
-                ? 'Playlist generator is actively injecting tracks.'
-                : 'Generator is paused. Manual insertion required.'}
+                ? dict.settingsAutoDj.activeDesc
+                : dict.settingsAutoDj.pausedDesc}
             </p>
           </div>
           <button
             onClick={handleToggle}
             disabled={loading}
             className={`relative inline-flex h-7 w-14 items-center rounded-full transition-colors ${
-              status?.enabled ? 'bg-green-500' : 'bg-gray-600'
+              status?.enabled ? 'bg-green-500' : 'bg-studio-border'
             } ${loading ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:ring-2 hover:ring-offset-2 hover:ring-offset-studio-bg hover:ring-green-400'}`}
           >
             <span
@@ -228,7 +230,7 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
         <div className="grid grid-cols-2 gap-3">
           <div className="bg-studio-surface p-3 rounded border border-studio-border/50">
             <div className="text-[10px] text-studio-text-dim uppercase tracking-wider mb-1 flex items-center gap-1">
-              <Layers className="w-3 h-3" /> Active Category
+              <Layers className="w-3 h-3" /> {dict.settingsAutoDj.activeCategory}
             </div>
             <div className="text-xl font-mono text-studio-accent font-bold">
               {status?.current_category || '-'}
@@ -236,12 +238,12 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
           </div>
           <div className="bg-studio-surface p-3 rounded border border-studio-border/50">
             <div className="text-[10px] text-studio-text-dim uppercase tracking-wider mb-1 flex items-center gap-1">
-              <ListOrdered className="w-3 h-3" /> Tracks in Queue
+              <ListOrdered className="w-3 h-3" /> {dict.settingsAutoDj.tracksInQueue}
             </div>
-            <div className="text-xl font-mono text-white font-bold">
+            <div className="text-xl font-mono text-studio-text font-bold">
               {status?.current_queue_len ?? 0}
               <span className="text-xs text-studio-text-dim font-sans font-normal ml-2">
-                (Minimum: {status?.min_queue_size})
+                {t(dict.settingsAutoDj.minimum, { min: status?.min_queue_size ?? 3 })}
               </span>
             </div>
           </div>
@@ -249,16 +251,16 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
 
         {/* Configuration Section */}
         <div className="bg-studio-surface p-5 rounded-lg border border-studio-border">
-          <h4 className="text-sm font-semibold text-white mb-4 flex items-center gap-2 border-b border-studio-border/50 pb-2">
+          <h4 className="text-sm font-semibold text-studio-text mb-4 flex items-center gap-2 border-b border-studio-border/50 pb-2">
             <Settings2 className="w-4 h-4 text-studio-text-dim" />
-            Generator Parameters
+            {dict.settingsAutoDj.paramsTitle}
           </h4>
 
           <div className="space-y-4">
             {/* Format Clock Input */}
             <div>
               <label className="block text-xs text-studio-text-dim mb-1 flex items-center justify-between">
-                <span>Format Clock (Comma-separated categories)</span>
+                <span>{dict.settingsAutoDj.formatClockLabel}</span>
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none">
@@ -269,18 +271,18 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
                   value={clockStr}
                   onChange={(e) => setClockStr(e.target.value)}
                   placeholder="A, B, A, C"
-                  className="w-full bg-studio-surface-2 border border-studio-border rounded py-2 pl-9 pr-3 text-sm text-white focus:outline-none focus:border-studio-accent transition-colors uppercase font-mono"
+                  className="w-full bg-studio-surface-2 border border-studio-border rounded py-2 pl-9 pr-3 text-sm text-studio-text focus:outline-none focus:border-studio-accent transition-colors uppercase font-mono"
                 />
               </div>
               <p className="text-[10px] text-studio-text-dim mt-1.5">
-                Example: <code className="bg-black/50 px-1 py-0.5 rounded">A, B, C</code> will rotate iteratively across categories.
+                {dict.settingsAutoDj.formatClockHint}
               </p>
             </div>
 
             {/* Min Queue Size Input */}
             <div>
               <label className="block text-xs text-studio-text-dim mb-1">
-                Queue Threshold (Minimum tracks to maintain)
+                {dict.settingsAutoDj.queueThresholdLabel}
               </label>
               <input
                 type="number"
@@ -288,52 +290,52 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
                 max="20"
                 value={minQueue}
                 onChange={(e) => setMinQueue(parseInt(e.target.value) || 1)}
-                className="w-full bg-studio-surface-2 border border-studio-border rounded py-2 px-3 text-sm text-white focus:outline-none focus:border-studio-accent transition-colors"
+                className="w-full bg-studio-surface-2 border border-studio-border rounded py-2 px-3 text-sm text-studio-text focus:outline-none focus:border-studio-accent transition-colors"
               />
             </div>
             
             {/* Separation Rules */}
             <div className="pt-2 border-t border-studio-border/40">
-              <div className="text-xs font-semibold text-white mb-2">Separation Rules (Minutes)</div>
+              <div className="text-xs font-semibold text-studio-text mb-2">{dict.settingsAutoDj.sepRulesTitle}</div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] text-studio-text-dim mb-1">Artist (min)</label>
+                  <label className="block text-[11px] text-studio-text-dim mb-1">{dict.settingsAutoDj.artistMin}</label>
                   <input
                     type="number"
                     min="0"
                     value={artistSep}
                     onChange={(e) => setArtistSep(parseInt(e.target.value) || 0)}
-                    className="w-full bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2.5 text-xs text-white"
+                    className="w-full bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2.5 text-xs text-studio-text"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-studio-text-dim mb-1">Title (min)</label>
+                  <label className="block text-[11px] text-studio-text-dim mb-1">{dict.settingsAutoDj.titleMin}</label>
                   <input
                     type="number"
                     min="0"
                     value={titleSep}
                     onChange={(e) => setTitleSep(parseInt(e.target.value) || 0)}
-                    className="w-full bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2.5 text-xs text-white"
+                    className="w-full bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2.5 text-xs text-studio-text"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-studio-text-dim mb-1">Genre (min)</label>
+                  <label className="block text-[11px] text-studio-text-dim mb-1">{dict.settingsAutoDj.genreMin}</label>
                   <input
                     type="number"
                     min="0"
                     value={genreSep}
                     onChange={(e) => setGenreSep(parseInt(e.target.value) || 0)}
-                    className="w-full bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2.5 text-xs text-white"
+                    className="w-full bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2.5 text-xs text-studio-text"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-studio-text-dim mb-1">BPM (min)</label>
+                  <label className="block text-[11px] text-studio-text-dim mb-1">{dict.settingsAutoDj.bpmMin}</label>
                   <input
                     type="number"
                     min="0"
                     value={bpmSep}
                     onChange={(e) => setBpmSep(parseInt(e.target.value) || 0)}
-                    className="w-full bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2.5 text-xs text-white"
+                    className="w-full bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2.5 text-xs text-studio-text"
                   />
                 </div>
               </div>
@@ -344,31 +346,31 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
               <button
                 onClick={handleSaveSettings}
                 disabled={saving || loading}
-                className="w-full flex items-center justify-center gap-2 bg-studio-surface-2 hover:bg-studio-accent/20 text-white hover:text-studio-accent border border-studio-border hover:border-studio-accent/50 py-2.5 rounded transition-all font-medium text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full flex items-center justify-center gap-2 bg-studio-surface-2 hover:bg-studio-accent/20 text-studio-text hover:text-studio-accent border border-studio-border hover:border-studio-accent/50 py-2.5 rounded transition-all font-medium text-sm disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {saving ? (
                   <RefreshCw className="w-4 h-4 animate-spin" />
                 ) : (
                   <Save className="w-4 h-4" />
                 )}
-                {saving ? 'Saving...' : 'Save Parameters'}
+                {saving ? dict.settingsAutoDj.saving : dict.settingsAutoDj.saveParams}
               </button>
             </div>
           </div>
         </div>
         {/* Hourly Format Clocks Section */}
         <div className="bg-studio-surface p-5 rounded-lg border border-studio-border space-y-3">
-          <h4 className="text-sm font-semibold text-white flex items-center gap-2 border-b border-studio-border/50 pb-2">
+          <h4 className="text-sm font-semibold text-studio-text flex items-center gap-2 border-b border-studio-border/50 pb-2">
             <Clock className="w-4 h-4 text-studio-accent" />
-            Hourly Format Clocks
+            {dict.settingsAutoDj.hourlyClocksTitle}
           </h4>
           <div className="grid grid-cols-3 gap-2">
             <input
               type="text"
-              placeholder="Clock name"
+              placeholder={dict.settingsAutoDj.clockNamePlaceholder}
               value={newClockName}
               onChange={(e) => setNewClockName(e.target.value)}
-              className="bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2 text-xs text-white"
+              className="bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2 text-xs text-studio-text"
             />
             <input
               type="number"
@@ -376,14 +378,14 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
               max="23"
               value={newClockHour}
               onChange={(e) => setNewClockHour(parseInt(e.target.value) || 0)}
-              className="bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2 text-xs text-white"
+              className="bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2 text-xs text-studio-text"
               title="Hour of day (0-23)"
             />
             <input
               type="text"
               value={newClockSlots}
               onChange={(e) => setNewClockSlots(e.target.value)}
-              className="bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2 text-xs text-white uppercase font-mono"
+              className="bg-studio-surface-2 border border-studio-border rounded py-1.5 px-2 text-xs text-studio-text uppercase font-mono"
             />
           </div>
           <button
@@ -391,23 +393,23 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
             onClick={handleCreateClock}
             className="w-full py-1.5 text-xs rounded bg-studio-accent/20 text-studio-accent border border-studio-accent/30 hover:bg-studio-accent/30"
           >
-            + Add Hourly Clock
+            {dict.settingsAutoDj.addHourlyClock}
           </button>
           {clocks.length > 0 && (
             <div className="space-y-1.5 pt-1">
               {clocks.map((c) => (
                 <div key={c.id} className="flex items-center justify-between text-xs bg-studio-surface-2 px-3 py-2 rounded">
                   <div>
-                    <span className="font-semibold text-white">{c.name}</span>
+                    <span className="font-semibold text-studio-text">{c.name}</span>
                     <span className="text-studio-text-dim ml-2">({String(c.hour_of_day ?? 0).padStart(2, '0')}:00)</span>
                     <span className="font-mono text-studio-accent ml-2">{c.slots.join(', ')}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleDeleteClock(c.id)}
-                    className="text-red-400 hover:text-red-300 text-xs"
+                    className="text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 text-xs"
                   >
-                    Delete
+                    {dict.settingsAutoDj.deleteBtn}
                   </button>
                 </div>
               ))}

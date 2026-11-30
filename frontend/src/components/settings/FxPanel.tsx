@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../../lib/AuthContext';
+import { useI18n } from '../../lib/I18nContext';
 
 interface EffectParam {
   name: string;
@@ -14,7 +15,7 @@ interface FxPanelProps {
   onClose: () => void;
 }
 
-const API_BASE = 'http://localhost:8000';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 const EFFECT_LABELS: Record<string, string> = {
   gain: 'Gain',
@@ -42,6 +43,7 @@ const BROADCAST_FM_PRESETS = [
 ];
 
 export function FxPanel({ onClose }: FxPanelProps) {
+  const { dict, t } = useI18n();
   const [effects, setEffects] = useState<EffectParam[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -138,7 +140,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
         body: JSON.stringify(effects),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setSuccessMsg('FX settings saved!');
+      setSuccessMsg(dict.settingsFx.savedToast);
       setError(null);
       setTimeout(() => setSuccessMsg(null), 2000);
     } catch (e: any) {
@@ -207,9 +209,9 @@ export function FxPanel({ onClose }: FxPanelProps) {
       const data = await res.json();
       // data.effects contains the fresh defaults
       setEffects(data.effects || []);
-      setSuccessMsg('Reset to defaults!');
+      setSuccessMsg(dict.settingsFx.resetDoneToast);
       setError(null);
-      setTimeout(() => setSuccessMsg(null), 2000);
+      setTimeout(() => setSuccessMsg(null), 4000);
     } catch (e: any) {
       setError(`Error resetting: ${e.message}`);
     } finally {
@@ -237,7 +239,9 @@ export function FxPanel({ onClose }: FxPanelProps) {
         }
         return updated;
       });
-      setSuccessMsg(`↺ ${EFFECT_LABELS[effects[index]?.name] || 'Effect'} reset!`);
+      const effName = effects[index]?.name;
+      const effLabel = (effName && dict.settingsFx.effects[effName as keyof typeof dict.settingsFx.effects]) || EFFECT_LABELS[effName] || 'Effect';
+      setSuccessMsg(t(dict.settingsFx.effectResetToast, { name: effLabel }));
       setError(null);
       setTimeout(() => setSuccessMsg(null), 2000);
     } catch (e: any) {
@@ -285,7 +289,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setEffects(data.effects || []);
-      setSuccessMsg(`Preset "${presetName}" applied!`);
+      setSuccessMsg(t(dict.settingsFx.presetAppliedToast, { name: presetName }));
       setError(null);
       setTimeout(() => setSuccessMsg(null), 2000);
     } catch (e: any) {
@@ -299,7 +303,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
     return (
       <div className="p-6 text-center text-studio-text-dim">
         <div className="animate-spin w-6 h-6 border-2 border-studio-accent border-t-transparent rounded-full mx-auto mb-2" />
-        Loading FX settings...
+        {dict.settingsFx.loadingFx}
       </div>
     );
   }
@@ -308,12 +312,12 @@ export function FxPanel({ onClose }: FxPanelProps) {
     <div className="p-4 space-y-4">
       {/* Status messages */}
       {error && (
-        <div className="bg-red-900/30 border border-red-700/50 text-red-300 text-xs px-3 py-2 rounded">
+        <div className="bg-red-500/15 border border-red-500/40 text-red-700 dark:text-red-300 text-xs px-3 py-2 rounded">
           {error}
         </div>
       )}
       {successMsg && (
-        <div className="bg-green-900/30 border border-green-700/50 text-green-300 text-xs px-3 py-2 rounded">
+        <div className="bg-green-500/15 border border-green-500/40 text-emerald-700 dark:text-green-300 text-xs px-3 py-2 rounded">
           {successMsg}
         </div>
       )}
@@ -325,21 +329,21 @@ export function FxPanel({ onClose }: FxPanelProps) {
           disabled={saving}
           className="flex-1 bg-studio-accent text-white text-xs font-semibold px-4 py-2 rounded hover:bg-studio-accent/80 transition-colors disabled:opacity-50"
         >
-          {saving ? 'Saving...' : '💾 Save All'}
+          {saving ? dict.settingsFx.saving : dict.settingsFx.saveAll}
         </button>
         <button
           onClick={() => setShowResetConfirm(true)}
           disabled={saving}
-          className="bg-studio-surface-2 text-studio-text-dim text-xs px-4 py-2 rounded hover:text-white transition-colors disabled:opacity-50"
+          className="bg-studio-surface-2 text-studio-text-dim text-xs px-4 py-2 rounded hover:text-studio-text transition-colors disabled:opacity-50"
         >
-          🔄 Reset
+          {dict.settingsFx.reset}
         </button>
       </div>
 
       {/* Broadcast FM Presets */}
       <div className="bg-studio-surface-2/40 border border-studio-border/60 rounded-lg p-2.5 space-y-1.5">
         <div className="text-[11px] font-semibold text-studio-text-dim uppercase tracking-wider">
-          📻 Broadcast FM Presets
+          {dict.settingsFx.fmPresetsTitle}
         </div>
         <div className="grid grid-cols-2 gap-1.5">
           {BROADCAST_FM_PRESETS.map((presetName) => (
@@ -373,13 +377,13 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     ? 'bg-studio-accent/20 text-studio-accent'
                     : 'bg-studio-surface text-studio-text-dim'
                 }`}
-                title={effect.enabled ? 'Disable' : 'Enable'}
+                title={effect.enabled ? dict.settingsFx.disable : dict.settingsFx.enable}
               >
                 {effect.enabled ? '✓' : '○'}
               </button>
               <span className="text-sm">{EFFECT_ICONS[effect.name] || '🎛️'}</span>
-              <span className="text-sm font-semibold text-white flex-1">
-                {EFFECT_LABELS[effect.name] || effect.display_name}
+              <span className="text-sm font-semibold text-studio-text flex-1">
+                {dict.settingsFx.effects[effect.name as keyof typeof dict.settingsFx.effects] || EFFECT_LABELS[effect.name] || effect.display_name}
               </span>
               <span className={`text-[10px] px-2 py-0.5 rounded ${
                 effect.enabled ? 'bg-green-900/30 text-green-400' : 'bg-studio-surface text-studio-text-dim'
@@ -390,7 +394,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
               <button
                 onClick={() => resetEffect(index)}
                 className="text-studio-text-dim hover:text-studio-warning transition-colors px-1"
-                title={`Reset ${EFFECT_LABELS[effect.name] || effect.display_name} to defaults`}
+                title={t(dict.settingsFx.resetTooltip, { name: dict.settingsFx.effects[effect.name as keyof typeof dict.settingsFx.effects] || EFFECT_LABELS[effect.name] || effect.display_name })}
               >
                 ↺
               </button>
@@ -398,16 +402,16 @@ export function FxPanel({ onClose }: FxPanelProps) {
               <button
                 onClick={() => moveEffect(index, 'up')}
                 disabled={index === 0}
-                className="text-studio-text-dim hover:text-white disabled:opacity-30 px-1"
-                title="Move up"
+                className="text-studio-text-dim hover:text-studio-text disabled:opacity-30 px-1"
+                title={dict.settingsFx.moveUp}
               >
                 ▲
               </button>
               <button
                 onClick={() => moveEffect(index, 'down')}
                 disabled={index === effects.length - 1}
-                className="text-studio-text-dim hover:text-white disabled:opacity-30 px-1"
-                title="Move down"
+                className="text-studio-text-dim hover:text-studio-text disabled:opacity-30 px-1"
+                title={dict.settingsFx.moveDown}
               >
                 ▼
               </button>
@@ -417,7 +421,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
             <div className="px-3 py-2 space-y-2">
               {effect.name === 'gain' && (
                 <SliderParam
-                  label="Gain (dB)"
+                  label={dict.settingsFx.params.gainDb}
                   value={effect.params.gain_db as number}
                   min={-20}
                   max={20}
@@ -429,7 +433,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
 
               {effect.name === 'graphic_eq' && (
                 <div>
-                  <div className="text-[10px] text-studio-text-dim mb-1">10-Band EQ</div>
+                  <div className="text-[10px] text-studio-text-dim mb-1">{dict.settingsFx.eq10Band}</div>
                   <div className="flex gap-1 items-end h-24">
                     {Object.entries(effect.params.bands as Record<string, number>).map(([freq, gain]) => (
                       <div key={freq} className="flex-1 flex flex-col items-center gap-0.5">
@@ -461,7 +465,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
               {effect.name === 'compressor' && (
                 <div className="space-y-1.5">
                   <SliderParam
-                    label="Threshold"
+                    label={dict.settingsFx.params.threshold}
                     value={effect.params.threshold_db as number}
                     min={-60}
                     max={0}
@@ -470,7 +474,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'threshold_db', v)}
                   />
                   <SliderParam
-                    label="Ratio"
+                    label={dict.settingsFx.params.ratio}
                     value={effect.params.ratio as number}
                     min={1}
                     max={20}
@@ -479,7 +483,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'ratio', v)}
                   />
                   <SliderParam
-                    label="Attack"
+                    label={dict.settingsFx.params.attack}
                     value={effect.params.attack_ms as number}
                     min={0.1}
                     max={100}
@@ -488,7 +492,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'attack_ms', v)}
                   />
                   <SliderParam
-                    label="Release"
+                    label={dict.settingsFx.params.release}
                     value={effect.params.release_ms as number}
                     min={10}
                     max={1000}
@@ -497,7 +501,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'release_ms', v)}
                   />
                   <SliderParam
-                    label="Makeup Gain"
+                    label={dict.settingsFx.params.makeupGain}
                     value={effect.params.makeup_gain_db as number}
                     min={0}
                     max={20}
@@ -506,7 +510,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'makeup_gain_db', v)}
                   />
                   <SliderParam
-                    label="Knee"
+                    label={dict.settingsFx.params.knee}
                     value={effect.params.knee_db as number}
                     min={0}
                     max={12}
@@ -520,7 +524,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
               {effect.name === 'autoamp' && (
                 <div className="space-y-1.5">
                   <SliderParam
-                    label="Target RMS"
+                    label={dict.settingsFx.params.targetRms}
                     value={effect.params.target_rms_db as number}
                     min={-30}
                     max={0}
@@ -529,7 +533,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'target_rms_db', v)}
                   />
                   <SliderParam
-                    label="Attack"
+                    label={dict.settingsFx.params.attack}
                     value={effect.params.attack_ms as number}
                     min={10}
                     max={5000}
@@ -538,7 +542,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'attack_ms', v)}
                   />
                   <SliderParam
-                    label="Release"
+                    label={dict.settingsFx.params.release}
                     value={effect.params.release_ms as number}
                     min={100}
                     max={10000}
@@ -547,7 +551,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'release_ms', v)}
                   />
                   <SliderParam
-                    label="Max Gain"
+                    label={dict.settingsFx.params.maxGain}
                     value={effect.params.max_gain_db as number}
                     min={0}
                     max={24}
@@ -556,7 +560,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'max_gain_db', v)}
                   />
                   <SliderParam
-                    label="Min Gain"
+                    label={dict.settingsFx.params.minGain}
                     value={effect.params.min_gain_db as number}
                     min={-24}
                     max={0}
@@ -570,7 +574,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
               {effect.name === 'gap_killer' && (
                 <div className="space-y-1.5">
                   <SliderParam
-                    label="Start Trim"
+                    label={dict.settingsFx.params.startTrim}
                     value={effect.params.start_trim_ms as number}
                     min={0}
                     max={5000}
@@ -579,7 +583,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'start_trim_ms', v)}
                   />
                   <SliderParam
-                    label="End Trim"
+                    label={dict.settingsFx.params.endTrim}
                     value={effect.params.end_trim_ms as number}
                     min={0}
                     max={5000}
@@ -588,7 +592,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'end_trim_ms', v)}
                   />
                   <SliderParam
-                    label="Threshold"
+                    label={dict.settingsFx.params.threshold}
                     value={effect.params.threshold_db as number}
                     min={-80}
                     max={-20}
@@ -602,7 +606,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
               {effect.name === 'multiband_compressor' && (
                 <div className="space-y-1.5">
                   <SliderParam
-                    label="Low Xover"
+                    label={dict.settingsFx.params.lowXover}
                     value={(effect.params.low_crossover_hz as number) ?? 250}
                     min={80}
                     max={800}
@@ -611,7 +615,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'low_crossover_hz', v)}
                   />
                   <SliderParam
-                    label="High Xover"
+                    label={dict.settingsFx.params.highXover}
                     value={(effect.params.high_crossover_hz as number) ?? 3500}
                     min={1500}
                     max={10000}
@@ -620,7 +624,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'high_crossover_hz', v)}
                   />
                   <SliderParam
-                    label="Low Thresh"
+                    label={dict.settingsFx.params.lowThresh}
                     value={(effect.params.low_threshold_db as number) ?? -16}
                     min={-40}
                     max={0}
@@ -629,7 +633,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'low_threshold_db', v)}
                   />
                   <SliderParam
-                    label="Mid Thresh"
+                    label={dict.settingsFx.params.midThresh}
                     value={(effect.params.mid_threshold_db as number) ?? -14}
                     min={-40}
                     max={0}
@@ -638,7 +642,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'mid_threshold_db', v)}
                   />
                   <SliderParam
-                    label="High Thresh"
+                    label={dict.settingsFx.params.highThresh}
                     value={(effect.params.high_threshold_db as number) ?? -15}
                     min={-40}
                     max={0}
@@ -647,7 +651,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                     onChange={(v) => updateParam(index, 'high_threshold_db', v)}
                   />
                   <SliderParam
-                    label="Limiter"
+                    label={dict.settingsFx.params.limiter}
                     value={(effect.params.limiter_ceiling_db as number) ?? -0.5}
                     min={-6}
                     max={0}
@@ -664,24 +668,23 @@ export function FxPanel({ onClose }: FxPanelProps) {
 
       {/* Info text */}
       <div className="text-[10px] text-studio-text-dim text-center">
-        Effects are processed in order from top to bottom. Drag to reorder.
+        {dict.settingsFx.orderHint}
       </div>
 
       {/* Reset confirmation dialog */}
       {showResetConfirm && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60">
           <div className="bg-studio-surface border border-studio-border rounded-lg shadow-2xl p-6 w-[360px]">
-            <h3 className="text-base font-semibold text-white mb-2">⚠️ Reset FX to defaults?</h3>
+            <h3 className="text-base font-semibold text-studio-text mb-2">{dict.settingsFx.resetConfirmTitle}</h3>
             <p className="text-sm text-studio-text-dim mb-6">
-              This will restore all effects to their default values. 
-              Any custom settings will be lost.
+              {dict.settingsFx.resetConfirmBody}
             </p>
             <div className="flex justify-end gap-3">
               <button
                 onClick={() => setShowResetConfirm(false)}
-                className="px-4 py-2 text-sm text-studio-text-dim hover:text-white transition-colors"
+                className="px-4 py-2 text-sm text-studio-text-dim hover:text-studio-text transition-colors"
               >
-                Cancel
+                {dict.common.cancel}
               </button>
               <button
                 onClick={() => {
@@ -690,7 +693,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
                 }}
                 className="px-4 py-2 text-sm bg-studio-warning/20 text-studio-warning rounded hover:bg-studio-warning/30 transition-colors"
               >
-                🔄 Yes, Reset
+                {dict.settingsFx.resetYes}
               </button>
             </div>
           </div>

@@ -1,6 +1,7 @@
 'use client';
 
 import { useSettings, WaveformStyle } from '@/lib/SettingsContext';
+import { useI18n } from '@/lib/I18nContext';
 import { Activity, Square, Minus, Check } from 'lucide-react';
 
 interface Props {
@@ -9,64 +10,65 @@ interface Props {
 
 export function WaveformSettingsPanel({ onClose }: Props) {
   const { waveformStyle, setWaveformStyle } = useSettings();
+  const { dict } = useI18n();
 
   const styleOptions: { id: WaveformStyle; label: string; icon: React.ReactNode; description: string }[] = [
     {
       id: 'neon_stems',
-      label: 'Neon Stems',
+      label: dict.settingsWaveform.neonStems,
       icon: <Activity className="w-5 h-5" />,
-      description: 'Thin stems with cyan bloom at the peaks. Highly dynamic.',
+      description: dict.settingsWaveform.neonStemsDesc,
     },
     {
       id: 'premium_solid',
-      label: 'Premium Solid',
+      label: dict.settingsWaveform.premiumSolid,
       icon: <Square className="w-5 h-5" />,
-      description: 'Smooth filled waveform with an opacity gradient.',
+      description: dict.settingsWaveform.premiumSolidDesc,
     },
     {
       id: 'mirrored_bars',
-      label: 'Mirrored Bars',
+      label: dict.settingsWaveform.mirroredBars,
       icon: <Activity className="w-5 h-5" />,
-      description: 'Symmetrical vertical bars expanding from the center.',
+      description: dict.settingsWaveform.mirroredBarsDesc,
     },
     {
       id: 'fluid_gradient',
-      label: 'Fluid Gradient',
+      label: dict.settingsWaveform.fluidGradient,
       icon: <Activity className="w-5 h-5" />,
-      description: 'Solid wave with flowing holographic color gradients.',
+      description: dict.settingsWaveform.fluidGradientDesc,
     },
     {
       id: 'isometric_3d',
-      label: '3D Isometric',
+      label: dict.settingsWaveform.isometric3d,
       icon: <Square className="w-5 h-5" />,
-      description: '3D isometric bars with dynamic shading and depth.',
+      description: dict.settingsWaveform.isometric3dDesc,
     },
     {
       id: 'bars',
-      label: 'Bars/Spectrum',
+      label: dict.settingsWaveform.bars,
       icon: <Activity className="w-5 h-5" />,
-      description: 'Classic segmented visualizer bars',
+      description: dict.settingsWaveform.barsDesc,
     },
     {
       id: 'solid',
-      label: 'Classic/Solid',
+      label: dict.settingsWaveform.solid,
       icon: <Square className="w-5 h-5" />,
-      description: 'Filled continuous waveform block',
+      description: dict.settingsWaveform.solidDesc,
     },
     {
       id: 'line',
-      label: 'Line/Minimal',
+      label: dict.settingsWaveform.line,
       icon: <Minus className="w-5 h-5" />,
-      description: 'Clean, elegant single stroke',
+      description: dict.settingsWaveform.lineDesc,
     },
   ];
 
   return (
     <div className="p-4 space-y-4">
       <div className="space-y-1">
-        <h3 className="text-sm font-semibold text-white">Waveform Presets</h3>
+        <h3 className="text-sm font-semibold text-studio-text">{dict.settingsWaveform.title}</h3>
         <p className="text-xs text-studio-text-dim">
-          Choose a premium visualizer style for the ON AIR DECK.
+          {dict.settingsWaveform.subtitle}
         </p>
       </div>
 
@@ -77,18 +79,18 @@ export function WaveformSettingsPanel({ onClose }: Props) {
             onClick={() => setWaveformStyle(option.id)}
             className={`w-full flex items-center gap-4 p-4 rounded-xl text-left transition-all duration-300 group relative border
               ${waveformStyle === option.id 
-                ? 'bg-gradient-to-br from-[#080A0E] to-[#11141B] border-studio-accent shadow-[0_0_15px_rgba(6,182,212,0.3)]' 
-                : 'bg-studio-surface-2 border-transparent hover:bg-studio-surface-3 text-studio-text-dim hover:text-white'
+                ? 'bg-studio-accent/10 border-studio-accent shadow-[0_0_15px_rgba(6,182,212,0.2)]' 
+                : 'bg-studio-surface-2 border-studio-border hover:bg-studio-surface text-studio-text-dim hover:text-studio-text'
               }`}
           >
             <div className={`p-3 rounded-lg transition-colors
-              ${waveformStyle === option.id ? 'bg-studio-accent/20 text-studio-accent shadow-inner' : 'bg-black/30 group-hover:bg-black/50'}
+              ${waveformStyle === option.id ? 'bg-studio-accent/20 text-studio-accent shadow-inner' : 'bg-studio-surface group-hover:bg-studio-surface-2'}
             `}>
               {option.icon}
             </div>
             
             <div className="flex-1 min-w-0">
-              <div className={`text-sm font-bold ${waveformStyle === option.id ? 'text-white' : ''}`}>{option.label}</div>
+              <div className={`text-sm font-bold ${waveformStyle === option.id ? 'text-studio-text' : ''}`}>{option.label}</div>
               <div className="text-xs text-studio-text-dim/80 mt-1 leading-relaxed">{option.description}</div>
             </div>
 
@@ -104,9 +106,9 @@ export function WaveformSettingsPanel({ onClose }: Props) {
       <div className="pt-4 flex justify-end border-t border-studio-border mt-4">
         <button
           onClick={onClose}
-          className="px-6 py-2 text-sm font-semibold bg-studio-surface-2 hover:bg-studio-surface-3 rounded-lg text-white transition-all shadow-md"
+          className="px-6 py-2 text-sm font-semibold bg-studio-surface-2 hover:bg-studio-surface-3 rounded-lg text-studio-text transition-all shadow-md"
         >
-          Close
+          {dict.common.close}
         </button>
       </div>
     </div>

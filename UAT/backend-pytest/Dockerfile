@@ -9,6 +9,8 @@
 
 FROM cloud-radio-alom-backend:v1.0.0
 
+USER root
+
 LABEL maintainer="Cloud Radio ALOM"
 LABEL description="Suite de pruebas automatizadas UAT"
 

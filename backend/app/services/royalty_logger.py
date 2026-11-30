@@ -51,7 +51,8 @@ class RoyaltyLogger:
         if self._running:
             return
         self._running = True
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
+        self._loop = loop
         self._worker_task = loop.create_task(self._worker_loop())
         logger.info("RoyaltyLogger started")
 
@@ -111,23 +112,26 @@ class RoyaltyLogger:
             "track_data": track_data,
         }
 
-        try:
-            # asyncio.Queue is NOT thread-safe, so we must schedule the put
-            # on the event loop thread via call_soon_threadsafe.
-            loop = asyncio.get_running_loop()
-            loop.call_soon_threadsafe(self._queue.put_nowait, item)
-            return log_id
-        except RuntimeError:
-            # No running event loop in this thread - fallback to direct put
+        def _put():
             try:
                 self._queue.put_nowait(item)
-                return log_id
             except asyncio.QueueFull:
                 logger.warning("RoyaltyLogger queue full, dropping event")
-                return None
-        except asyncio.QueueFull:
-            logger.warning("RoyaltyLogger queue full, dropping event")
-            return None
+
+        target_loop = getattr(self, "_loop", None)
+        try:
+            running_loop = asyncio.get_running_loop()
+            if target_loop is None or running_loop is target_loop:
+                _put()
+                return log_id
+            target_loop.call_soon_threadsafe(_put)
+            return log_id
+        except RuntimeError:
+            if target_loop and target_loop.is_running():
+                target_loop.call_soon_threadsafe(_put)
+                return log_id
+            _put()
+            return log_id
 
     async def _worker_loop(self):
         """Background worker: processes the queue and writes to DB."""

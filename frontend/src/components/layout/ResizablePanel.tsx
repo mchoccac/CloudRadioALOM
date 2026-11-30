@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { useI18n } from '../../lib/I18nContext';
 
 interface ResizablePanelProps {
   /** Initial width in pixels */
@@ -21,6 +22,8 @@ interface ResizablePanelProps {
   onToggleCollapse?: () => void;
   /** Width when collapsed (default 36px) */
   collapsedWidth?: number;
+  /** Optional localStorage key to persist panel width */
+  storageKey?: string;
 }
 
 /**
@@ -37,8 +40,17 @@ export function ResizablePanel({
   collapsed = false,
   onToggleCollapse,
   collapsedWidth = 36,
+  storageKey,
 }: ResizablePanelProps) {
-  const [width, setWidth] = useState(defaultWidth);
+  const { dict } = useI18n();
+  const [width, setWidth] = useState(() => {
+    if (storageKey && typeof window !== 'undefined') {
+      const saved = localStorage.getItem(storageKey);
+      const parsed = saved ? parseInt(saved, 10) : NaN;
+      if (!isNaN(parsed) && parsed >= minWidth && parsed <= maxWidth) return parsed;
+    }
+    return defaultWidth;
+  });
   const [isResizing, setIsResizing] = useState(false);
   const startXRef = useRef(0);
   const startWidthRef = useRef(0);
@@ -77,7 +89,12 @@ export function ResizablePanel({
 
   const handleMouseUp = useCallback(() => {
     setIsResizing(false);
-  }, []);
+    if (storageKey && typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(storageKey, String(width));
+      } catch {}
+    }
+  }, [storageKey, width]);
 
   useEffect(() => {
     if (isResizing) {
@@ -116,7 +133,7 @@ export function ResizablePanel({
         <div
           className="h-full flex items-center justify-center bg-studio-surface-2 border-x border-studio-border cursor-pointer hover:bg-studio-surface-3 transition-colors"
           onClick={onToggleCollapse}
-          title="Expand panel"
+          title={dict.common.expandPanel}
         >
           <span className="text-lg text-studio-text-dim">{toggleIcon}</span>
         </div>
@@ -149,7 +166,7 @@ export function ResizablePanel({
                 e.stopPropagation();
                 onToggleCollapse?.();
               }}
-              title="Collapse panel"
+              title={dict.common.collapsePanel}
             >
               {toggleIcon}
             </button>

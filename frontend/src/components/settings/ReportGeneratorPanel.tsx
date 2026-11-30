@@ -22,6 +22,7 @@ import {
   AlertCircle,
   RefreshCw,
 } from 'lucide-react';
+import { useI18n } from '../../lib/I18nContext';
 import {
   downloadReport,
   fetchReportStats,
@@ -41,20 +42,20 @@ interface ReportFormState {
   search_query: string;
 }
 
-const FILE_TYPE_OPTIONS = [
-  { value: '', label: 'All types' },
-  { value: 'Music', label: '🎵 Music' },
-  { value: 'Commercial', label: '📢 Commercials' },
-  { value: 'Jingle', label: '🔔 Jingles' },
-  { value: 'Station ID', label: '🏷️ Station IDs' },
+const FILE_TYPE_OPTIONS: { value: string; labelKey: 'allTypes' | 'typeMusic' | 'typeCommercials' | 'typeJingles' | 'typeStationIds' }[] = [
+  { value: '', labelKey: 'allTypes' },
+  { value: 'Music', labelKey: 'typeMusic' },
+  { value: 'Commercial', labelKey: 'typeCommercials' },
+  { value: 'Jingle', labelKey: 'typeJingles' },
+  { value: 'Station ID', labelKey: 'typeStationIds' },
 ];
 
-const PRESET_RANGES = [
-  { label: 'Today', getValue: () => ({ start: todayISO(), end: todayISO() }) },
-  { label: 'Last 7 days', getValue: () => ({ start: daysAgoISO(7), end: todayISO() }) },
-  { label: 'Last 30 days', getValue: () => ({ start: daysAgoISO(30), end: todayISO() }) },
+const PRESET_RANGES: { labelKey: 'presetToday' | 'preset7Days' | 'preset30Days' | 'presetThisMonth'; getValue: () => { start: string; end: string } }[] = [
+  { labelKey: 'presetToday', getValue: () => ({ start: todayISO(), end: todayISO() }) },
+  { labelKey: 'preset7Days', getValue: () => ({ start: daysAgoISO(7), end: todayISO() }) },
+  { labelKey: 'preset30Days', getValue: () => ({ start: daysAgoISO(30), end: todayISO() }) },
   {
-    label: 'This month',
+    labelKey: 'presetThisMonth',
     getValue: () => {
       const now = new Date();
       const start = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -72,6 +73,7 @@ interface ReportGeneratorPanelProps {
 // ─── Component ─────────────────────────────────────────────────────────
 
 export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
+  const { dict } = useI18n();
   const [form, setForm] = useState<ReportFormState>({
     start_date: daysAgoISO(7),
     end_date: todayISO(),
@@ -148,10 +150,10 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
       <div className="px-4 py-3 bg-studio-surface-2/50 border-y border-studio-border/50">
         <h3 className="text-[10px] font-bold text-studio-text-dim uppercase tracking-wider flex items-center gap-2">
           <BarChart3 className="w-3.5 h-3.5 text-studio-accent" />
-          Playback Reports
+          {dict.settingsReports.playbackReportsTitle}
         </h3>
         <p className="text-[9px] text-studio-text-dim/60 mt-0.5">
-          Generate audit reports with history of played tracks and commercials
+          {dict.settingsReports.playbackReportsDesc}
         </p>
       </div>
 
@@ -160,14 +162,14 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
         <div className="flex flex-wrap gap-1.5">
           {PRESET_RANGES.map((preset) => (
             <button
-              key={preset.label}
+              key={preset.labelKey}
               onClick={() => handlePreset(preset)}
               className="px-2.5 py-1 text-[10px] font-medium rounded-md
                          bg-studio-surface-2 border border-studio-border
-                         text-studio-text-dim hover:text-white hover:border-studio-accent/50
+                         text-studio-text-dim hover:text-studio-text hover:border-studio-accent/50
                          transition-colors"
             >
-              {preset.label}
+              {dict.settingsReports[preset.labelKey]}
             </button>
           ))}
         </div>
@@ -180,7 +182,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
           <div>
             <label className="block text-[10px] text-studio-text-dim mb-1 flex items-center gap-1">
               <Calendar className="w-3 h-3" />
-              Start date
+              {dict.settingsReports.startDate}
             </label>
             <input
               type="date"
@@ -188,8 +190,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
               onChange={(e) => setForm((p) => ({ ...p, start_date: e.target.value }))}
               className="w-full px-2.5 py-1.5 text-[11px] rounded-md
                          bg-studio-surface-2 border border-studio-border
-                         text-studio-text focus:outline-none focus:border-studio-accent
-                         [color-scheme:dark]"
+                         text-studio-text focus:outline-none focus:border-studio-accent"
             />
           </div>
 
@@ -197,7 +198,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
           <div>
             <label className="block text-[10px] text-studio-text-dim mb-1 flex items-center gap-1">
               <Calendar className="w-3 h-3" />
-              End date
+              {dict.settingsReports.endDate}
             </label>
             <input
               type="date"
@@ -205,8 +206,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
               onChange={(e) => setForm((p) => ({ ...p, end_date: e.target.value }))}
               className="w-full px-2.5 py-1.5 text-[11px] rounded-md
                          bg-studio-surface-2 border border-studio-border
-                         text-studio-text focus:outline-none focus:border-studio-accent
-                         [color-scheme:dark]"
+                         text-studio-text focus:outline-none focus:border-studio-accent"
             />
           </div>
         </div>
@@ -216,7 +216,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
           <div>
             <label className="block text-[10px] text-studio-text-dim mb-1 flex items-center gap-1">
               <Filter className="w-3 h-3" />
-              File type
+              {dict.settingsReports.fileType}
             </label>
             <select
               value={form.file_type}
@@ -227,7 +227,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
             >
               {FILE_TYPE_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
-                  {opt.label}
+                  {dict.settingsReports[opt.labelKey]}
                 </option>
               ))}
             </select>
@@ -236,13 +236,13 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
           <div>
             <label className="block text-[10px] text-studio-text-dim mb-1 flex items-center gap-1">
               <Search className="w-3 h-3" />
-              Search (title/artist)
+              {dict.settingsReports.searchLabel}
             </label>
             <input
               type="text"
               value={form.search_query}
               onChange={(e) => setForm((p) => ({ ...p, search_query: e.target.value }))}
-              placeholder="e.g.: Juanes, commercial..."
+              placeholder={dict.settingsReports.searchPlaceholder}
               className="w-full px-2.5 py-1.5 text-[11px] rounded-md
                          bg-studio-surface-2 border border-studio-border
                          text-studio-text placeholder:text-studio-text-dim/40
@@ -256,7 +256,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
       <div className="px-4 pb-4">
         <label className="block text-[10px] text-studio-text-dim mb-2 flex items-center gap-1">
           <Download className="w-3 h-3" />
-          Export report
+          {dict.settingsReports.exportReportLabel}
         </label>
         <div className="flex gap-2">
           <button
@@ -269,7 +269,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
                        transition-colors"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            {generating === 'csv' ? 'Generating...' : 'CSV'}
+            {generating === 'csv' ? dict.settingsReports.generating : 'CSV'}
           </button>
           <button
             onClick={() => handleExport('html')}
@@ -281,7 +281,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
                        transition-colors"
           >
             <FileCode className="w-3.5 h-3.5" />
-            {generating === 'html' ? 'Generating...' : 'HTML'}
+            {generating === 'html' ? dict.settingsReports.generating : 'HTML'}
           </button>
           <button
             onClick={() => handleExport('txt')}
@@ -293,7 +293,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
                        transition-colors"
           >
             <FileText className="w-3.5 h-3.5" />
-            {generating === 'txt' ? 'Generating...' : 'TXT'}
+            {generating === 'txt' ? dict.settingsReports.generating : 'TXT'}
           </button>
         </div>
       </div>
@@ -302,7 +302,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
       {error && (
         <div className="mx-4 mb-4 p-2.5 rounded-md bg-red-900/30 border border-red-800/40 flex items-start gap-2">
           <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />
-          <span className="text-[11px] text-red-300">{error}</span>
+          <span className="text-[11px] text-red-700 dark:text-red-300">{error}</span>
         </div>
       )}
 
@@ -310,7 +310,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
       <div className="px-4 py-3 bg-studio-surface-2/50 border-y border-studio-border/50">
         <h3 className="text-[10px] font-bold text-studio-text-dim uppercase tracking-wider flex items-center gap-2">
           <RefreshCw className="w-3 h-3 text-studio-accent" />
-          Statistics Dashboard
+          {dict.settingsReports.statsDashboard}
         </h3>
       </div>
 
@@ -327,14 +327,14 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
                 <div className="flex items-center gap-2 mb-1">
                   <Music className="w-3.5 h-3.5 text-studio-accent" />
                   <span className="text-[9px] text-studio-text-dim uppercase tracking-wider">
-                    Tracks
+                    {dict.settingsReports.tracksLabel}
                   </span>
                 </div>
-                <div className="text-xl font-bold text-white">
+                <div className="text-xl font-bold text-studio-text">
                   {stats.total_tracks.toLocaleString()}
                 </div>
                 <div className="text-[9px] text-studio-text-dim/60 mt-0.5">
-                  played in the period
+                  {dict.settingsReports.playedInPeriod}
                 </div>
               </div>
 
@@ -342,14 +342,14 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
                 <div className="flex items-center gap-2 mb-1">
                   <Clock className="w-3.5 h-3.5 text-emerald-400" />
                   <span className="text-[9px] text-studio-text-dim uppercase tracking-wider">
-                    Air time
+                    {dict.settingsReports.airTimeLabel}
                   </span>
                 </div>
                 <div className="text-xl font-bold text-emerald-400">
                   {stats.total_play_time_formatted}
                 </div>
                 <div className="text-[9px] text-studio-text-dim/60 mt-0.5">
-                  of total play time
+                  {dict.settingsReports.ofTotalPlayTime}
                 </div>
               </div>
             </div>
@@ -358,7 +358,7 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
             {stats.breakdown.length > 0 && (
               <div>
                 <h4 className="text-[10px] font-semibold text-studio-text-dim mb-2 uppercase tracking-wider">
-                  Breakdown by type
+                  {dict.settingsReports.breakdownByType}
                 </h4>
                 <div className="space-y-2">
                   {stats.breakdown.map((item) => {
@@ -394,14 +394,14 @@ export function ReportGeneratorPanel({ onClose }: ReportGeneratorPanelProps) {
 
             {/* Period info */}
             <div className="text-[9px] text-studio-text-dim/50 text-center pt-2 border-t border-studio-border/30">
-              Period: {stats.start_date} → {stats.end_date}
+              {dict.settingsReports.periodLabel} {stats.start_date} → {stats.end_date}
             </div>
           </div>
         ) : (
           <div className="text-center py-8">
             <BarChart3 className="w-8 h-8 text-studio-text-dim/30 mx-auto mb-2" />
             <p className="text-[11px] text-studio-text-dim/60">
-              Select a date range to view statistics.
+              {dict.settingsReports.selectRangeStats}
             </p>
           </div>
         )}

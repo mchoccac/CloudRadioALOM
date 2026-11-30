@@ -2,12 +2,14 @@
 
 import { useState, useEffect } from 'react';
 import { Database, FolderSync, Save, Activity } from 'lucide-react';
+import { useI18n } from '../../lib/I18nContext';
 
 interface Props {
   onClose: () => void;
 }
 
 export function LibrarySettingsPanel({ onClose }: Props) {
+  const { dict, t } = useI18n();
   const [isScanning, setIsScanning] = useState(false);
   const [scanPaths, setScanPaths] = useState('');
 
@@ -220,29 +222,29 @@ export function LibrarySettingsPanel({ onClose }: Props) {
             <Database className="w-5 h-5 text-studio-info" />
           </div>
           <div>
-            <h3 className="font-semibold text-white">Database Operations</h3>
-            <p className="text-xs text-studio-text-dim">Manage the music library index</p>
+            <h3 className="font-semibold text-studio-text">{dict.settingsLibrary.dbOpsTitle}</h3>
+            <p className="text-xs text-studio-text-dim">{dict.settingsLibrary.dbOpsDesc}</p>
           </div>
         </div>
 
         <div className="space-y-4">
-          <div className="flex flex-col gap-4 p-3 bg-[#0B0D11] border border-studio-border rounded-lg">
+          <div className="flex flex-col gap-4 p-3 bg-studio-bg border border-studio-border rounded-lg">
             <div className="flex flex-col gap-1">
-              <h4 className="text-sm font-medium text-white">Full Library Scan</h4>
+              <h4 className="text-sm font-medium text-studio-text">{dict.settingsLibrary.fullScanTitle}</h4>
               <p className="text-xs text-studio-text-dim leading-relaxed">
-                Scan your configured directories for new or removed files. This also generates waveforms for all tracks.
+                {dict.settingsLibrary.fullScanDesc}
               </p>
             </div>
             
             <div className="flex flex-col gap-2">
               <label className="text-xs font-semibold text-studio-text-dim uppercase tracking-wider">
-                Directories to scan (comma separated)
+                {dict.settingsLibrary.dirsLabel}
               </label>
               <input
                 type="text"
                 value={scanPaths}
                 onChange={(e) => setScanPaths(e.target.value)}
-                className="w-full bg-studio-surface-2 border border-studio-border rounded-md px-3 py-2 text-sm text-white focus:outline-none focus:border-studio-accent focus:ring-1 focus:ring-studio-accent/30"
+                className="w-full bg-studio-surface-2 border border-studio-border rounded-md px-3 py-2 text-sm text-studio-text focus:outline-none focus:border-studio-accent focus:ring-1 focus:ring-studio-accent/30"
               />
             </div>
 
@@ -253,11 +255,11 @@ export function LibrarySettingsPanel({ onClose }: Props) {
               className={`shrink-0 px-4 py-2 rounded-lg font-medium text-sm transition-all shadow-md flex items-center gap-2
                 ${isScanning 
                   ? 'bg-studio-surface-2 text-studio-text cursor-not-allowed' 
-                  : 'bg-studio-surface-2 text-white border border-studio-border hover:bg-studio-surface'
+                  : 'bg-studio-surface-2 text-studio-text border border-studio-border hover:bg-studio-surface'
                 }`}
             >
               <Save className="w-4 h-4" />
-              Save Paths
+              {dict.settingsLibrary.savePaths}
             </button>
             <button
               onClick={handleScan}
@@ -269,7 +271,7 @@ export function LibrarySettingsPanel({ onClose }: Props) {
                 }`}
             >
               <FolderSync className={`w-4 h-4 ${isScanning ? 'animate-spin' : ''}`} />
-              {isScanning ? 'Scanning...' : 'Scan Now'}
+              {isScanning ? dict.settingsLibrary.scanning : dict.settingsLibrary.scanNow}
             </button>
             </div>
           </div>
@@ -283,26 +285,24 @@ export function LibrarySettingsPanel({ onClose }: Props) {
             <Activity className="w-5 h-5 text-studio-accent" />
           </div>
           <div>
-            <h3 className="font-semibold text-white">EBU R128 Normalization</h3>
-            <p className="text-xs text-studio-text-dim">Adjust volume levels for the entire library</p>
+            <h3 className="font-semibold text-studio-text">{dict.settingsLibrary.lufsTitle}</h3>
+            <p className="text-xs text-studio-text-dim">{dict.settingsLibrary.lufsDesc}</p>
           </div>
         </div>
 
         <div className="space-y-4">
-          <div className="flex flex-col gap-4 p-3 bg-[#0B0D11] border border-studio-border rounded-lg">
+          <div className="flex flex-col gap-4 p-3 bg-studio-bg border border-studio-border rounded-lg">
             <div className="flex flex-col gap-1">
-              <h4 className="text-sm font-medium text-white">Scan LUFS (Normalization)</h4>
+              <h4 className="text-sm font-medium text-studio-text">{dict.settingsLibrary.scanLufsTitle}</h4>
               <p className="text-xs text-studio-text-dim leading-relaxed">
-                Analyzes the integrated volume (LUFS) of each track according to the EBU R128 standard.
-                This process DOES NOT modify the audio files, it only calculates the levels so that
-                the playback engine normalizes the volume automatically.
+                {dict.settingsLibrary.scanLufsDesc}
               </p>
             </div>
 
             {/* ─── Parallel Workers Control ─────────────────────────────── */}
             <div className="flex items-center justify-between gap-4">
               <label className="text-xs font-semibold text-studio-text-dim uppercase tracking-wider">
-                Parallel Workers
+                {dict.settingsLibrary.parallelWorkers}
               </label>
               <div className="flex items-center gap-2">
                 <button
@@ -311,19 +311,19 @@ export function LibrarySettingsPanel({ onClose }: Props) {
                   className={`w-7 h-7 rounded-md flex items-center justify-center text-sm font-bold transition-all
                     ${isLufsScanning
                       ? 'bg-studio-surface-2 text-studio-text cursor-not-allowed'
-                      : 'bg-studio-surface-2 text-white border border-studio-border hover:bg-studio-surface'
+                      : 'bg-studio-surface-2 text-studio-text border border-studio-border hover:bg-studio-surface'
                     }`}
                 >
                   −
                 </button>
-                <span className="text-sm font-mono text-white tabular-nums w-8 text-center">{maxWorkers}</span>
+                <span className="text-sm font-mono text-studio-text tabular-nums w-8 text-center">{maxWorkers}</span>
                 <button
                   onClick={() => setMaxWorkers(Math.min(16, maxWorkers + 1))}
                   disabled={isLufsScanning}
                   className={`w-7 h-7 rounded-md flex items-center justify-center text-sm font-bold transition-all
                     ${isLufsScanning
                       ? 'bg-studio-surface-2 text-studio-text cursor-not-allowed'
-                      : 'bg-studio-surface-2 text-white border border-studio-border hover:bg-studio-surface'
+                      : 'bg-studio-surface-2 text-studio-text border border-studio-border hover:bg-studio-surface'
                     }`}
                 >
                   +
@@ -341,7 +341,7 @@ export function LibrarySettingsPanel({ onClose }: Props) {
                 }`}
             >
               <Activity className={`w-4 h-4 ${isLufsScanning ? 'animate-pulse' : ''}`} />
-              {isLufsScanning ? 'Scanning...' : 'Scan LUFS (Normalization)'}
+              {isLufsScanning ? dict.settingsLibrary.scanning : dict.settingsLibrary.scanLufsTitle}
             </button>
 
             {lufsStatusMessage && (
@@ -369,9 +369,9 @@ export function LibrarySettingsPanel({ onClose }: Props) {
             <div className="flex flex-col gap-2 pt-2 border-t border-studio-border">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-semibold text-studio-text-dim uppercase tracking-wider">
-                  Target LUFS
+                  {dict.settingsLibrary.targetLufs}
                 </label>
-                <span className="text-sm font-mono text-white tabular-nums">
+                <span className="text-sm font-mono text-studio-text tabular-nums">
                   {targetLufs.toFixed(1)} dB
                 </span>
               </div>
@@ -395,17 +395,16 @@ export function LibrarySettingsPanel({ onClose }: Props) {
                 <span>-10.0 dB</span>
               </div>
               <p className="text-xs text-studio-text-dim leading-relaxed mt-1">
-                Set the target volume level. The engine will automatically adjust each track to play
-                at this level. The EBU R128 standard recommends -16.0 dB for radio.
+                {dict.settingsLibrary.targetLufsDesc}
               </p>
               <div className="flex justify-end mt-2">
                 <button
                   onClick={handleTargetLufsSave}
                   className="shrink-0 px-4 py-2 rounded-lg font-medium text-sm transition-all shadow-md flex items-center gap-2
-                    bg-studio-surface-2 text-white border border-studio-border hover:bg-studio-surface"
+                    bg-studio-surface-2 text-studio-text border border-studio-border hover:bg-studio-surface"
                 >
                   <Save className="w-4 h-4" />
-                  Save LUFS Settings
+                  {dict.settingsLibrary.saveLufs}
                 </button>
               </div>
             </div>
@@ -415,7 +414,7 @@ export function LibrarySettingsPanel({ onClose }: Props) {
       
       {/* ─── Toast Notification ────────────────────────────────────────── */}
       {toastMessage && (
-        <div className="fixed bottom-4 right-4 z-50 bg-studio-surface border border-studio-border text-white px-4 py-3 rounded-lg shadow-xl flex items-center gap-2 animate-in slide-in-from-bottom-5 fade-in duration-300">
+        <div className="fixed bottom-4 right-4 z-50 bg-studio-surface border border-studio-border text-studio-text px-4 py-3 rounded-lg shadow-xl flex items-center gap-2 animate-in slide-in-from-bottom-5 fade-in duration-300">
           <div className="w-2 h-2 rounded-full bg-studio-accent animate-pulse" />
           <span className="text-sm font-medium">{toastMessage}</span>
         </div>

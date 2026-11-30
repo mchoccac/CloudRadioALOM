@@ -4,24 +4,74 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 
 export type WaveformStyle = 'premium_solid' | 'mirrored_bars' | 'neon_stems' | 'fluid_gradient' | 'isometric_3d' | 'bars' | 'solid' | 'line';
 export type VuMeterStyle = 'classic_analog' | 'digital_led' | 'plasma_orb' | 'radial_spectrum' | 'vfd_segments';
+export type StudioTheme = 'dark' | 'light';
+export type StudioLanguage = 'es' | 'en';
 
 interface SettingsContextType {
   waveformStyle: WaveformStyle;
   setWaveformStyle: (style: WaveformStyle) => void;
   vuMeterStyle: VuMeterStyle;
   setVuMeterStyle: (style: VuMeterStyle) => void;
+  theme: StudioTheme;
+  setTheme: (theme: StudioTheme) => void;
+  language: StudioLanguage;
+  setLanguage: (lang: StudioLanguage) => void;
+  tourCompleted: boolean;
+  setTourCompleted: (done: boolean) => void;
 }
 
 const SettingsContext = createContext<SettingsContextType | undefined>(undefined);
 
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+
 export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const [waveformStyle, setWaveformStyle] = useState<WaveformStyle>('neon_stems');
   const [vuMeterStyle, setVuMeterStyle] = useState<VuMeterStyle>('digital_led');
+  const [theme, setThemeState] = useState<StudioTheme>('dark');
+  const [language, setLanguageState] = useState<StudioLanguage>('en');
+  const [tourCompleted, setTourCompleted] = useState<boolean>(true);
   const [isLoaded, setIsLoaded] = useState(false);
 
-  // Load settings from backend API on mount
+  const applyThemeClass = (t: StudioTheme) => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.remove('dark', 'light');
+      document.documentElement.classList.add(t);
+    }
+  };
+
+  const applyLanguageAttr = (lang: StudioLanguage) => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = lang;
+    }
+  };
+
+  const setTheme = (t: StudioTheme) => {
+    setThemeState(t);
+    applyThemeClass(t);
+    try { localStorage.setItem('alom_theme', t); } catch {}
+  };
+
+  const setLanguage = (lang: StudioLanguage) => {
+    setLanguageState(lang);
+    applyLanguageAttr(lang);
+    try { localStorage.setItem('alom_language', lang); } catch {}
+  };
+
   useEffect(() => {
-    fetch('http://localhost:8000/api/settings/ui')
+    try {
+      const savedTheme = localStorage.getItem('alom_theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') {
+        setThemeState(savedTheme);
+        applyThemeClass(savedTheme);
+      }
+      const savedLang = localStorage.getItem('alom_language');
+      if (savedLang === 'es' || savedLang === 'en') {
+        setLanguageState(savedLang);
+        applyLanguageAttr(savedLang);
+      }
+    } catch {}
+
+    fetch(`${API_BASE}/api/settings/ui`)
       .then(res => res.json())
       .then(data => {
         if (data.waveform_style && ['premium_solid', 'mirrored_bars', 'neon_stems', 'fluid_gradient', 'isometric_3d', 'bars', 'solid', 'line'].includes(data.waveform_style)) {
@@ -30,30 +80,55 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         if (data.vu_meter_style && ['classic_analog', 'digital_led', 'plasma_orb', 'radial_spectrum', 'vfd_segments'].includes(data.vu_meter_style)) {
           setVuMeterStyle(data.vu_meter_style as VuMeterStyle);
         }
+        if (data.theme === 'light' || data.theme === 'dark') {
+          setThemeState(data.theme);
+          applyThemeClass(data.theme);
+        }
+        if (data.language === 'es' || data.language === 'en') {
+          setLanguageState(data.language);
+          applyLanguageAttr(data.language);
+        }
+        if (typeof data.tour_completed === 'boolean') {
+          setTourCompleted(data.tour_completed);
+        }
         setIsLoaded(true);
       })
-      .catch((err) => {
-        console.error('Failed to load settings:', err);
+      .catch(() => {
         setIsLoaded(true);
       });
   }, []);
 
-  // Save settings to backend API when they change
   useEffect(() => {
     if (isLoaded) {
-      fetch('http://localhost:8000/api/settings/ui', {
+      fetch(`${API_BASE}/api/settings/ui`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
+        body: JSON.stringify({
           waveform_style: waveformStyle,
-          vu_meter_style: vuMeterStyle
+          vu_meter_style: vuMeterStyle,
+          theme,
+          language,
+          tour_completed: tourCompleted,
         }),
-      }).catch(err => console.error('Failed to save UI styles:', err));
+      }).catch(() => {});
     }
-  }, [waveformStyle, vuMeterStyle, isLoaded]);
+  }, [waveformStyle, vuMeterStyle, theme, language, tourCompleted, isLoaded]);
 
   return (
-    <SettingsContext.Provider value={{ waveformStyle, setWaveformStyle, vuMeterStyle, setVuMeterStyle }}>
+    <SettingsContext.Provider
+      value={{
+        waveformStyle,
+        setWaveformStyle,
+        vuMeterStyle,
+        setVuMeterStyle,
+        theme,
+        setTheme,
+        language,
+        setLanguage,
+        tourCompleted,
+        setTourCompleted,
+      }}
+    >
       {children}
     </SettingsContext.Provider>
   );
@@ -61,7 +136,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
 
 export function useSettings() {
   const context = useContext(SettingsContext);
-  if (context === undefined) {
+  if (!context) {
     throw new Error('useSettings must be used within a SettingsProvider');
   }
   return context;

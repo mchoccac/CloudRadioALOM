@@ -22,6 +22,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useAuth } from '../../lib/AuthContext';
+import { useI18n } from '../../lib/I18nContext';
 import { RssFeed, RssFeedFormData, RssFeedCheckResponse, SchedulerEvent } from '../../lib/types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -91,6 +92,7 @@ interface RssFeedsSettingsPanelProps {
 
 export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanelProps) {
   const { accessToken } = useAuth();
+  const { dict } = useI18n();
 
   // ── State ──────────────────────────────────────────────────────────
   const [feeds, setFeeds] = useState<RssFeed[]>([]);
@@ -358,7 +360,7 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
     if (!event) return (
       <span className="inline-flex items-center gap-1 text-[10px] text-amber-400/70 italic">
         <Trash2 className="w-3 h-3" />
-        Event was deleted
+        {dict.settingsRss.eventDeleted}
       </span>
     );
     const time = `${String(event.hour).padStart(2, '0')}:${String(event.minute).padStart(2, '0')}`;
@@ -381,14 +383,14 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
       <div className="sticky top-0 z-10 bg-studio-bg/95 backdrop-blur-sm border-b border-studio-border/50 px-4 py-3 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Globe className="w-5 h-5 text-studio-accent" />
-          <h2 className="text-sm font-bold text-white">RSS Feed Manager</h2>
+          <h2 className="text-sm font-bold text-studio-text">{dict.settingsRss.title}</h2>
         </div>
         <div className="flex items-center gap-2">
           <button
             onClick={fetchFeeds}
             disabled={loading}
-            className="p-2 rounded text-studio-text-dim hover:text-white hover:bg-studio-surface-2 transition-colors disabled:opacity-40"
-            title="Refresh feeds"
+            className="p-2 rounded text-studio-text-dim hover:text-studio-text hover:bg-studio-surface-2 transition-colors disabled:opacity-40"
+            title={dict.settingsRss.refreshTitle}
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -397,7 +399,7 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
             className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium bg-studio-accent text-white hover:bg-studio-accent-hover transition-colors"
           >
             <Plus className="w-3.5 h-3.5" />
-            Add Feed
+            {dict.settingsRss.addFeed}
           </button>
         </div>
       </div>
@@ -424,14 +426,14 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
       {!loading && feeds.length === 0 && !error && (
         <div className="flex flex-col items-center justify-center h-48 text-studio-text-dim">
           <Globe className="w-10 h-10 mb-3 opacity-30" />
-          <p className="text-sm font-medium">No RSS feeds configured</p>
-          <p className="text-xs mt-1 opacity-60">Add a feed to automatically fetch podcasts or news.</p>
+          <p className="text-sm font-medium">{dict.settingsRss.emptyTitle}</p>
+          <p className="text-xs mt-1 opacity-60">{dict.settingsRss.emptyDesc}</p>
           <button
             onClick={openCreateModal}
             className="mt-4 flex items-center gap-1.5 px-4 py-2 rounded text-xs font-medium bg-studio-accent text-white hover:bg-studio-accent-hover transition-colors"
           >
             <Plus className="w-3.5 h-3.5" />
-            Add Your First Feed
+            {dict.settingsRss.addFirstFeed}
           </button>
         </div>
       )}
@@ -448,10 +450,10 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
                 {/* Left: Feed Info */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 mb-1">
-                    <h3 className="text-sm font-semibold text-white truncate">{feed.name}</h3>
+                    <h3 className="text-sm font-semibold text-studio-text truncate">{feed.name}</h3>
                     {renderFileTypeBadge(feed.file_type)}
                     {!feed.enabled && (
-                      <span className="text-[10px] text-studio-text-dim/50 italic">(disabled)</span>
+                      <span className="text-[10px] text-studio-text-dim/50 italic">{dict.settingsRss.disabled}</span>
                     )}
                   </div>
 
@@ -494,7 +496,7 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
                     onClick={() => handleCheckNow(feed.id)}
                     disabled={checkingIds.has(feed.id)}
                     className="p-2 rounded text-studio-text-dim hover:text-studio-accent hover:bg-studio-surface-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                    title="Check now for new episodes"
+                    title={dict.settingsRss.checkNowTitle}
                   >
                     {checkingIds.has(feed.id) ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -507,7 +509,7 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
                   <button
                     onClick={() => openEditModal(feed)}
                     className="p-2 rounded text-studio-text-dim hover:text-white hover:bg-studio-surface-2 transition-colors"
-                    title="Edit feed"
+                    title={dict.settingsRss.editFeedTitle}
                   >
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -525,14 +527,14 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
                         {deletingIds.has(feed.id) ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
                         ) : (
-                          'Confirm'
+                          dict.settingsRss.confirmBtn
                         )}
                       </button>
                       <button
                         onClick={() => setDeleteConfirmId(null)}
                         className="px-2 py-1.5 rounded text-[10px] font-medium bg-studio-surface-2 text-studio-text-dim hover:text-white transition-colors"
                       >
-                        Cancel
+                        {dict.common.cancel}
                       </button>
                     </div>
                   ) : (
@@ -540,7 +542,7 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
                       onClick={() => setDeleteConfirmId(feed.id)}
                       disabled={deletingIds.has(feed.id)}
                       className="p-2 rounded text-studio-text-dim hover:text-red-400 hover:bg-red-900/20 transition-colors disabled:opacity-40"
-                      title="Delete feed"
+                      title={dict.settingsRss.deleteFeedTitle}
                     >
                       {deletingIds.has(feed.id) ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -564,24 +566,24 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
           <div className="bg-studio-surface border border-studio-border rounded-xl shadow-2xl w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
             {/* Modal Header */}
             <div className="flex items-center justify-between px-5 py-4 border-b border-studio-border/50">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <h3 className="text-sm font-bold text-studio-text flex items-center gap-2">
                 {editingFeed ? (
                   <>
                     <svg className="w-4 h-4 text-studio-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                     </svg>
-                    Edit Feed
+                    {dict.settingsRss.editFeedHeader}
                   </>
                 ) : (
                   <>
                     <Plus className="w-4 h-4 text-studio-accent" />
-                    Add RSS Feed
+                    {dict.settingsRss.addFeedHeader}
                   </>
                 )}
               </h3>
               <button
                 onClick={closeModal}
-                className="p-1.5 rounded text-studio-text-dim hover:text-white hover:bg-studio-surface-2 transition-colors"
+                className="p-1.5 rounded text-studio-text-dim hover:text-studio-text hover:bg-studio-surface-2 transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -591,7 +593,7 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
             <div className="p-5 space-y-4">
               {/* Form Error */}
               {formError && (
-                <div className="p-3 bg-red-900/30 border border-red-500/50 rounded flex items-start gap-2 text-red-400 text-xs">
+                <div className="p-3 bg-red-500/15 border border-red-500/40 rounded flex items-start gap-2 text-red-700 dark:text-red-400 text-xs">
                   <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
                   <span>{formError}</span>
                 </div>
@@ -600,28 +602,28 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
               {/* Name */}
               <div>
                 <label className="block text-[11px] text-studio-text-dim font-medium mb-1.5">
-                  Feed Name
+                  {dict.settingsRss.feedNameLabel}
                 </label>
                 <input
                   type="text"
                   value={form.name}
                   onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                   placeholder="e.g. Noticiero Central"
-                  className="w-full bg-studio-surface-2 border border-studio-border rounded-lg py-2.5 px-3 text-sm text-white placeholder-studio-text-dim/40 focus:outline-none focus:border-studio-accent transition-colors"
+                  className="w-full bg-studio-surface-2 border border-studio-border rounded-lg py-2.5 px-3 text-sm text-studio-text placeholder-studio-text-dim/40 focus:outline-none focus:border-studio-accent transition-colors"
                 />
               </div>
 
               {/* URL */}
               <div>
                 <label className="block text-[11px] text-studio-text-dim font-medium mb-1.5">
-                  RSS Feed URL (XML)
+                  {dict.settingsRss.feedUrlLabel}
                 </label>
                 <input
                   type="url"
                   value={form.url}
                   onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
                   placeholder="https://example.com/feed.xml"
-                  className="w-full bg-studio-surface-2 border border-studio-border rounded-lg py-2.5 px-3 text-sm text-white placeholder-studio-text-dim/40 focus:outline-none focus:border-studio-accent transition-colors font-mono"
+                  className="w-full bg-studio-surface-2 border border-studio-border rounded-lg py-2.5 px-3 text-sm text-studio-text placeholder-studio-text-dim/40 focus:outline-none focus:border-studio-accent transition-colors font-mono"
                 />
               </div>
 
@@ -630,13 +632,13 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
                 {/* File Type */}
                 <div>
                   <label className="block text-[11px] text-studio-text-dim font-medium mb-1.5">
-                    Content Type
+                    {dict.settingsRss.contentTypeLabel}
                   </label>
                   <div className="relative">
                     <select
                       value={form.file_type}
                       onChange={(e) => setForm((f) => ({ ...f, file_type: e.target.value as 'Podcast' | 'News' }))}
-                      className="w-full appearance-none bg-studio-surface-2 border border-studio-border rounded-lg py-2.5 px-3 pr-8 text-sm text-white focus:outline-none focus:border-studio-accent transition-colors"
+                      className="w-full appearance-none bg-studio-surface-2 border border-studio-border rounded-lg py-2.5 px-3 pr-8 text-sm text-studio-text focus:outline-none focus:border-studio-accent transition-colors"
                     >
                       {FILE_TYPE_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -653,7 +655,7 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
                 {/* Interval */}
                 <div>
                   <label className="block text-[11px] text-studio-text-dim font-medium mb-1.5">
-                    Check Interval (min)
+                    {dict.settingsRss.intervalLabel}
                   </label>
                   <input
                     type="number"
@@ -661,7 +663,7 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
                     max={1440}
                     value={form.check_interval_minutes}
                     onChange={(e) => setForm((f) => ({ ...f, check_interval_minutes: parseInt(e.target.value) || 15 }))}
-                    className="w-full bg-studio-surface-2 border border-studio-border rounded-lg py-2.5 px-3 text-sm text-white focus:outline-none focus:border-studio-accent transition-colors"
+                    className="w-full bg-studio-surface-2 border border-studio-border rounded-lg py-2.5 px-3 text-sm text-studio-text focus:outline-none focus:border-studio-accent transition-colors"
                   />
                 </div>
               </div>
@@ -670,7 +672,7 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
               <div className="flex items-center justify-between py-2">
                 <div className="flex items-center gap-2">
                   <Power className={`w-4 h-4 ${form.enabled ? 'text-green-400' : 'text-studio-text-dim/50'}`} />
-                  <span className="text-xs text-studio-text-dim font-medium">Feed Enabled</span>
+                  <span className="text-xs text-studio-text-dim font-medium">{dict.settingsRss.feedEnabledLabel}</span>
                 </div>
                 <label className="relative inline-flex items-center cursor-pointer">
                   <input
@@ -687,15 +689,15 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
               <div>
                 <label className="block text-[11px] text-studio-text-dim font-medium mb-1.5 flex items-center gap-1.5">
                   <Link2 className="w-3.5 h-3.5" />
-                  Link to Scheduler Event (optional)
+                  {dict.settingsRss.linkEventLabel}
                 </label>
                 <div className="relative">
                   <select
                     value={form.target_event_id || ''}
                     onChange={(e) => setForm((f) => ({ ...f, target_event_id: e.target.value || null }))}
-                    className="w-full appearance-none bg-studio-surface-2 border border-studio-border rounded-lg py-2.5 px-3 pr-8 text-sm text-white focus:outline-none focus:border-studio-accent transition-colors"
+                    className="w-full appearance-none bg-studio-surface-2 border border-studio-border rounded-lg py-2.5 px-3 pr-8 text-sm text-studio-text focus:outline-none focus:border-studio-accent transition-colors"
                   >
-                    <option value="">— Not linked —</option>
+                    <option value="">{dict.settingsRss.notLinkedOption}</option>
                     {schedulerEvents
                       .filter((ev) => ev.enabled)
                       .map((ev) => {
@@ -715,12 +717,12 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
                 </div>
                 {loadingEvents && (
                   <p className="text-[10px] text-studio-text-dim/50 mt-1 flex items-center gap-1">
-                    <Loader2 className="w-3 h-3 animate-spin" /> Loading events...
+                    <Loader2 className="w-3 h-3 animate-spin" /> {dict.settingsRss.loadingEvents}
                   </p>
                 )}
                 {!loadingEvents && schedulerEvents.filter((ev) => ev.enabled).length === 0 && (
                   <p className="text-[10px] text-studio-text-dim/50 mt-1">
-                    No active scheduler events found. Create one in the Scheduler panel first.
+                    {dict.settingsRss.noActiveEvents}
                   </p>
                 )}
               </div>
@@ -730,9 +732,9 @@ export default function RssFeedsSettingsPanel({ onClose }: RssFeedsSettingsPanel
             <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-studio-border/50">
               <button
                 onClick={closeModal}
-                className="px-4 py-2 rounded text-xs font-medium text-studio-text-dim hover:text-white hover:bg-studio-surface-2 transition-colors"
+                className="px-4 py-2 rounded text-xs font-medium text-studio-text-dim hover:text-studio-text hover:bg-studio-surface-2 transition-colors"
               >
-                Cancel
+                {dict.common.cancel}
               </button>
               <button
                 onClick={handleSave}

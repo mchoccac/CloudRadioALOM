@@ -12,6 +12,7 @@ from app.models.schemas import (
     AddToQueueRequest, SetVolumeRequest, ReorderQueueRequest,
     CartPlayRequest, SeekRequest,
     SchedulerEventCreate, SchedulerEventUpdate, SchedulerEventResponse,
+    SchedulerReorderRequest,
     TimeTempConfigResponse, TimeTempConfigUpdate, TTSAnnouncementResponse,
 )
 from app.engine.radio_engine import get_engine
@@ -22,7 +23,18 @@ from app.database import get_session
 from app.services.queue_persistence import save_queue_to_db
 from app.services.redis_queue import add_to_queue, remove_from_queue, reorder_queue, get_queue
 from app.models.models import SchedulerEventDB
-from app.auth.deps import get_current_user
+from app.auth.deps import (
+    get_current_user,
+    require_permission,
+    PERM_MANAGE_SCHEDULER,
+    PERM_RUN_NOW_SCHEDULER,
+    PERM_PLAYBACK_CONTROL,
+    PERM_EDIT_QUEUE,
+    PERM_USE_MIC,
+    PERM_MANAGE_LIBRARY,
+    PERM_EDIT_DSP,
+    PERM_EDIT_SETTINGS,
+)
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -33,15 +45,20 @@ router = APIRouter(
     dependencies=[Depends(get_current_user)],
 )
 
+public_router = APIRouter(
+    prefix="/api",
+    tags=["radio"],
+)
 
-@router.get("/status", response_model=TrackStatus)
+
+@public_router.get("/status", response_model=TrackStatus)
 async def get_status():
     """Get current playback status."""
     engine = get_engine()
     return engine.get_status()
 
 
-@router.post("/play")
+@router.post("/play", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
 async def play():
     """Start or resume playback."""
     engine = get_engine()
@@ -49,7 +66,7 @@ async def play():
     return {"status": "ok", "state": engine.get_status().state.value}
 
 
-@router.post("/pause")
+@router.post("/pause", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
 async def pause():
     """Pause playback."""
     engine = get_engine()
@@ -57,7 +74,7 @@ async def pause():
     return {"status": "ok", "state": engine.get_status().state.value}
 
 
-@router.post("/stop")
+@router.post("/stop", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
 async def stop(fade_out_ms: int = 0):
     """Stop playback with optional fade out duration in ms."""
     engine = get_engine()
@@ -65,7 +82,7 @@ async def stop(fade_out_ms: int = 0):
     return {"status": "ok", "state": engine.get_status().state.value}
 
 
-@router.post("/next")
+@router.post("/next", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
 async def next_track(fade_out_ms: int = 0):
     """Skip to next track with optional fade out."""
     engine = get_engine()
@@ -73,7 +90,7 @@ async def next_track(fade_out_ms: int = 0):
     return {"status": "ok", "state": engine.get_status().state.value}
 
 
-@router.post("/prev")
+@router.post("/prev", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
 async def prev_track():
     """Go back to previous track."""
     engine = get_engine()
@@ -81,7 +98,7 @@ async def prev_track():
     return {"status": "ok", "state": engine.get_status().state.value}
 
 
-@router.post("/add_to_queue", response_model=QueueItem)
+@router.post("/add_to_queue", response_model=QueueItem, dependencies=[Depends(require_permission(PERM_EDIT_QUEUE))])
 async def add_to_queue_route(request: AddToQueueRequest, session: AsyncSession = Depends(get_session)):
     """Add a track to the playback queue."""
     try:
@@ -126,7 +143,7 @@ async def get_queue_route():
     )
 
 
-@router.delete("/queue/{index}")
+@router.delete("/queue/{index}", dependencies=[Depends(require_permission(PERM_EDIT_QUEUE))])
 async def remove_from_queue_route(index: int, session: AsyncSession = Depends(get_session)):
     """Remove a track from the queue by index. If it's a teaser, also delete the teaser record and file."""
     engine = get_engine()
@@ -187,7 +204,57 @@ async def remove_from_queue_route(index: int, session: AsyncSession = Depends(ge
 
     return {"status": "ok"}
 
-@router.post("/queue/{index}/voice_track")
+@router.post("/queue/batch-add", dependencies=[Depends(require_permission(PERM_EDIT_QUEUE))])
+async def batch_add_queue(body: Dict[str, Any]):
+    """Add multiple tracks to the queue in a single request (replaces O(N) WS loops)."""
+    filenames = body.get("filenames") or []
+    is_scheduled = bool(body.get("is_scheduled", False))
+    if not isinstance(filenames, list) or not filenames:
+        raise HTTPException(status_code=400, detail="filenames must be a non-empty list")
+    added = 0
+    for fn in filenames[:200]:
+        if isinstance(fn, str) and fn.strip():
+            try:
+                await add_to_queue(fn.strip(), is_scheduled=is_scheduled)
+                added += 1
+            except FileNotFoundError:
+                continue
+    engine = get_engine()
+    if hasattr(engine, "_broadcast_status"):
+        engine._broadcast_status()
+    return {"status": "ok", "added": added}
+
+
+@router.post("/queue/shuffle", dependencies=[Depends(require_permission(PERM_EDIT_QUEUE))])
+async def shuffle_queue_route():
+    """Shuffle upcoming tracks in the local + Redis queue atomically."""
+    import random
+    engine = get_engine()
+    if hasattr(engine, "_lock") and hasattr(engine, "_queue"):
+        with engine._lock:
+            start_idx = max(0, engine._current_index + 1)
+            if start_idx < len(engine._queue) - 1:
+                upcoming = engine._queue[start_idx:]
+                random.shuffle(upcoming)
+                engine._queue[start_idx:] = upcoming
+                if hasattr(engine, "save_local_queue"):
+                    engine.save_local_queue()
+                if hasattr(engine, "_broadcast_status"):
+                    engine._broadcast_status()
+    from app.redis_client import get_redis
+    redis = get_redis()
+    if redis:
+        items = await redis.lrange("radio_queue", 0, -1)
+        if len(items) > 1:
+            random.shuffle(items)
+            async with redis.pipeline(transaction=True) as pipe:
+                pipe.delete("radio_queue")
+                pipe.rpush("radio_queue", *items)
+                await pipe.execute()
+    return {"status": "ok"}
+
+
+@router.post("/queue/{index}/voice_track", dependencies=[Depends(require_permission(PERM_USE_MIC))])
 async def assign_vt_to_queue_route(index: int, voice_track_id: str, session: AsyncSession = Depends(get_session)):
     """Assign a voice track to a queue item. Replaces any existing VT."""
     from app.models.models import VoiceTrackDB, PlaylistTrackDB
@@ -200,55 +267,52 @@ async def assign_vt_to_queue_route(index: int, voice_track_id: str, session: Asy
     engine = get_engine()
     local_len = len(engine._queue)
     if index < local_len:
-        # Local queue
+        # Local queue — snapshot track metadata before DB I/O (never hold engine._lock across await)
+        with engine._lock:
+            if index >= len(engine._queue):
+                raise HTTPException(status_code=404, detail="Invalid queue index")
+            track_snapshot = engine._queue[index]
+            old_vt_id = track_snapshot.voice_track_id
+            track_artist = track_snapshot.artist
+            track_title = track_snapshot.title
+
+        if old_vt_id and old_vt_id != voice_track_id:
+            old_vt = await session.get(VoiceTrackDB, old_vt_id)
+            if old_vt:
+                from app.api.voicetrack import VOICETRACK_DIR
+                old_file = VOICETRACK_DIR / old_vt.filename
+                if old_file.exists():
+                    os.remove(old_file)
+                    logger.info(f"Deleted old VT file: {old_file}")
+                await session.delete(old_vt)
+                logger.info(f"Deleted old VT record: {old_vt_id}")
+
+        vt = await session.get(VoiceTrackDB, voice_track_id)
+        if vt:
+            vt.assigned_artist = track_artist
+            vt.assigned_title = track_title
+            pt_result = await session.execute(
+                select(PlaylistTrackDB).where(
+                    PlaylistTrackDB.artist == track_artist,
+                    PlaylistTrackDB.title == track_title,
+                )
+            )
+            for pt in pt_result.scalars().all():
+                pt.voice_track_id = vt.id
+                pt.vt_filename = vt.filename
+                pt.vt_intro_overlap = vt.intro_overlap
+                pt.vt_outro_overlap = vt.outro_overlap
+                vt.playlist_track_id = pt.id
+            await session.commit()
+
         with engine._lock:
             if index < len(engine._queue):
-                track = engine._queue[index]
-                
-                # ─── Si el track ya tiene un VT, reemplazarlo ───
-                old_vt_id = track.voice_track_id
-                if old_vt_id and old_vt_id != voice_track_id:
-                    old_vt = await session.get(VoiceTrackDB, old_vt_id)
-                    if old_vt:
-                        # Eliminar archivo físico del VT viejo
-                        from app.api.voicetrack import VOICETRACK_DIR
-                        old_file = VOICETRACK_DIR / old_vt.filename
-                        if old_file.exists():
-                            os.remove(old_file)
-                            logger.info(f"Deleted old VT file: {old_file}")
-                        # Eliminar registro de BD del VT viejo
-                        await session.delete(old_vt)
-                        logger.info(f"Deleted old VT record: {old_vt_id}")
-                
-                vt = await session.get(VoiceTrackDB, voice_track_id)
                 if vt:
+                    track = engine._queue[index]
                     track.voice_track_id = vt.id
                     track.vt_filename = vt.filename
                     track.vt_intro_overlap = vt.intro_overlap
                     track.vt_outro_overlap = vt.outro_overlap
-                    # Save which song this VT was assigned to
-                    vt.assigned_artist = track.artist
-                    vt.assigned_title = track.title
-                    
-                    # ALSO persist the VT assignment in any playlist_tracks that match
-                    # this track's artist+title. The filename in the engine queue is an
-                    # absolute path (e.g. /audio/musica/...), while playlist_tracks stores
-                    # a relative path (e.g. /musica/...), so we match by artist+title only.
-                    pt_result = await session.execute(
-                        select(PlaylistTrackDB).where(
-                            PlaylistTrackDB.artist == track.artist,
-                            PlaylistTrackDB.title == track.title,
-                        )
-                    )
-                    for pt in pt_result.scalars().all():
-                        pt.voice_track_id = vt.id
-                        pt.vt_filename = vt.filename
-                        pt.vt_intro_overlap = vt.intro_overlap
-                        pt.vt_outro_overlap = vt.outro_overlap
-                        # Also set the FK back from VT to playlist_track
-                        vt.playlist_track_id = pt.id
-                    
-                    await session.commit()
                 engine._broadcast_status()
                 engine.save_local_queue()
                 success = True
@@ -264,15 +328,18 @@ async def assign_vt_to_queue_route(index: int, voice_track_id: str, session: Asy
     return {"status": "ok"}
 
 
-@router.delete("/queue/{index}/voice_track")
+@router.delete("/queue/{index}/voice_track", dependencies=[Depends(require_permission(PERM_USE_MIC))])
 async def remove_vt_from_queue_route(index: int, session: AsyncSession = Depends(get_session)):
-    """Remove a voice track assignment from a queue item."""
+    """Remove a voice track assignment from a queue item and purge it across DB/Redis/Playlist."""
     engine = get_engine()
     local_len = len(engine._queue)
+    vt_id: Optional[str] = None
+
     if index < local_len:
         with engine._lock:
             if index < len(engine._queue):
                 track = engine._queue[index]
+                vt_id = getattr(track, "voice_track_id", None)
                 track.voice_track_id = None
                 track.vt_filename = None
                 track.vt_intro_overlap = 0.0
@@ -282,15 +349,24 @@ async def remove_vt_from_queue_route(index: int, session: AsyncSession = Depends
             else:
                 success = False
     else:
-        from app.services.redis_queue import remove_vt_from_queue_item
-        success = await remove_vt_from_queue_item(index - local_len)
-        
+        from app.services.redis_queue import get_queue, remove_vt_from_queue_item
+        items = await get_queue()
+        redis_idx = index - local_len
+        if 0 <= redis_idx < len(items):
+            vt_id = items[redis_idx].get("voice_track_id")
+        success = await remove_vt_from_queue_item(redis_idx)
+
     if not success:
         raise HTTPException(status_code=404, detail="Invalid queue index")
+
+    if vt_id:
+        from app.api.voicetrack import purge_voice_track
+        await purge_voice_track(vt_id, session)
+
     return {"status": "ok"}
 
 
-@router.post("/queue/reorder")
+@router.post("/queue/reorder", dependencies=[Depends(require_permission(PERM_EDIT_QUEUE))])
 async def reorder_queue_route(request: ReorderQueueRequest, session: AsyncSession = Depends(get_session)):
     """Reorder the queue (for drag & drop)."""
     engine = get_engine()
@@ -311,7 +387,7 @@ async def reorder_queue_route(request: ReorderQueueRequest, session: AsyncSessio
     return {"status": "ok"}
 
 
-@router.post("/queue/clear")
+@router.post("/queue/clear", dependencies=[Depends(require_permission(PERM_EDIT_QUEUE))])
 async def clear_queue(session: AsyncSession = Depends(get_session)):
     """Clear the entire queue."""
     # 1. Clear Redis queue
@@ -319,6 +395,7 @@ async def clear_queue(session: AsyncSession = Depends(get_session)):
     redis = get_redis()
     if redis:
         await redis.delete("radio_queue")
+        await redis.delete("active_playlist_id")
         
     # 2. Clear engine's future local queue
     engine = get_engine()
@@ -332,7 +409,7 @@ async def clear_queue(session: AsyncSession = Depends(get_session)):
     return {"status": "ok"}
 
 
-@router.post("/seek")
+@router.post("/seek", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
 async def seek(request: SeekRequest):
     """Seek to a specific position in the current track (in seconds)."""
     engine = get_engine()
@@ -342,7 +419,7 @@ async def seek(request: SeekRequest):
     return {"status": "ok", "position": request.position}
 
 
-@router.post("/set_volume")
+@router.post("/set_volume", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
 async def set_volume(request: SetVolumeRequest):
     """Set playback volume (0.0 to 1.0)."""
     engine = get_engine()
@@ -357,7 +434,7 @@ async def get_volume():
     return {"volume": engine.get_volume()}
 
 
-@router.post("/cart/play")
+@router.post("/cart/play", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
 async def play_cart(request: CartPlayRequest):
     """Play a cart/jingle item on top of current playback."""
     engine = get_engine()
@@ -368,7 +445,7 @@ async def play_cart(request: CartPlayRequest):
     return {"status": "ok"}
 
 
-@router.post("/cart/stop_all")
+@router.post("/cart/stop_all", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
 async def stop_all_carts():
     """Stop all currently playing cart/jingle items."""
     engine = get_engine()
@@ -397,7 +474,7 @@ async def list_audio_files():
     return {"files": files, "directory": str(audio_dir)}
 
 
-@router.post("/upload")
+@router.post("/upload", dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def upload_audio_file(file: UploadFile = File(...)):
     """Upload an audio file to the audio directory."""
     audio_dir = Path(settings.audio_dir)
@@ -413,14 +490,31 @@ async def upload_audio_file(file: UploadFile = File(...)):
             detail=f"Unsupported file extension: {ext}. Supported: {', '.join(sorted(supported_extensions))}"
         )
 
-    # Save file
+    # Save file via bounded chunked streaming (max 250 MB)
+    max_upload_bytes = 250 * 1024 * 1024
     dest_path = audio_dir / Path(file.filename).name
+    total_written = 0
     try:
-        content = await file.read()
         with open(dest_path, 'wb') as f:
-            f.write(content)
-        logger.info(f"File uploaded: {dest_path} ({len(content)} bytes)")
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_written += len(chunk)
+                if total_written > max_upload_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds maximum upload size of {max_upload_bytes // (1024 * 1024)} MB",
+                    )
+                f.write(chunk)
+        logger.info(f"File uploaded: {dest_path} ({total_written} bytes)")
+    except HTTPException:
+        if dest_path.exists():
+            dest_path.unlink(missing_ok=True)
+        raise
     except Exception as e:
+        if dest_path.exists():
+            dest_path.unlink(missing_ok=True)
         logger.error(f"Error saving uploaded file: {e}")
         raise HTTPException(status_code=500, detail=f"Error saving file: {str(e)}")
     finally:
@@ -502,10 +596,14 @@ def _parse_end_date(end_date: Optional[str]) -> Optional[datetime]:
         raise HTTPException(status_code=400, detail=f"Invalid end_date format: {end_date}. Use YYYYMMDD")
 
 
-@router.post("/scheduler", response_model=SchedulerEventResponse)
+@router.post("/scheduler", response_model=SchedulerEventResponse, dependencies=[Depends(require_permission(PERM_MANAGE_SCHEDULER))])
 async def create_scheduler_event(request: SchedulerEventCreate, session: AsyncSession = Depends(get_session)):
     """Create a new scheduler event (ad, jingle, etc.)."""
+    from sqlalchemy import func, select
     try:
+        max_order_res = await session.execute(select(func.coalesce(func.max(SchedulerEventDB.sort_order), -1)))
+        next_order = (max_order_res.scalar() or -1) + 1
+
         event = SchedulerEventDB(
             name=request.name or "Scheduled Event",
             group_name=request.group_name,
@@ -535,6 +633,7 @@ async def create_scheduler_event(request: SchedulerEventCreate, session: AsyncSe
             dtmf_enabled=request.dtmf_enabled,
             dtmf_sequence=request.dtmf_sequence,
             dtmf_only=request.dtmf_only,
+            sort_order=next_order,
         )
         session.add(event)
         await session.commit()
@@ -568,6 +667,18 @@ async def create_scheduler_event(request: SchedulerEventCreate, session: AsyncSe
                 days_of_week=[i for i, c in enumerate(event.days_of_week) if c == '1'],
                 overlay=event.overlay,
                 enabled=event.enabled,
+                insert_position=event.insert_position,
+                run_immediately=event.run_immediately,
+                pause_playlist=event.pause_playlist,
+                playlist_volume=event.playlist_volume,
+                shuffle_before_insert=event.shuffle_before_insert,
+                do_not_run_if_stopped=event.do_not_run_if_stopped,
+                repeat_interval_min=event.repeat_interval_min,
+                repeat_count=event.repeat_count,
+                intro_file=event.intro_file,
+                outro_file=event.outro_file,
+                trigger_type=event.trigger_type,
+                dtmf_sequence=event.dtmf_sequence,
             )
             scheduler.add_event(se)
 
@@ -585,7 +696,11 @@ async def list_scheduler_events(session: AsyncSession = Depends(get_session)):
     from sqlalchemy import select
     try:
         result = await session.execute(
-            select(SchedulerEventDB).order_by(SchedulerEventDB.scheduled_at.asc().nullslast())
+            select(SchedulerEventDB).order_by(
+                SchedulerEventDB.sort_order.asc(),
+                SchedulerEventDB.scheduled_at.asc().nullslast(),
+                SchedulerEventDB.created_at.asc(),
+            )
         )
         events = result.scalars().all()
         # Build response with a computed trigger_time for convenience
@@ -623,6 +738,7 @@ async def list_scheduler_events(session: AsyncSession = Depends(get_session)):
                 "dtmf_enabled": ev.dtmf_enabled,
                 "dtmf_sequence": ev.dtmf_sequence,
                 "dtmf_only": ev.dtmf_only,
+                "sort_order": ev.sort_order,
                 "created_at": ev.created_at.isoformat() if ev.created_at else None,
                 "updated_at": ev.updated_at.isoformat() if ev.updated_at else None,
             }
@@ -633,7 +749,30 @@ async def list_scheduler_events(session: AsyncSession = Depends(get_session)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.put("/scheduler/{event_id}", response_model=SchedulerEventResponse)
+@router.post("/scheduler/reorder")
+async def reorder_scheduler_events(
+    request: SchedulerReorderRequest,
+    session: AsyncSession = Depends(get_session),
+    user=Depends(require_permission(PERM_MANAGE_SCHEDULER)),
+):
+    """Persist custom sort_order for scheduler events."""
+    from sqlalchemy import select
+    try:
+        res = await session.execute(select(SchedulerEventDB))
+        events_by_id = {ev.id: ev for ev in res.scalars().all()}
+        for idx, event_id in enumerate(request.event_ids):
+            ev = events_by_id.get(event_id)
+            if ev is not None:
+                ev.sort_order = idx
+        await session.commit()
+        return {"status": "ok", "count": len(request.event_ids)}
+    except Exception as e:
+        await session.rollback()
+        logger.error(f"Error reordering scheduler events: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/scheduler/{event_id}", response_model=SchedulerEventResponse, dependencies=[Depends(require_permission(PERM_MANAGE_SCHEDULER))])
 async def update_scheduler_event(event_id: str, request: SchedulerEventUpdate, session: AsyncSession = Depends(get_session)):
     """Update a scheduler event by ID."""
     from sqlalchemy import select
@@ -698,7 +837,7 @@ async def update_scheduler_event(event_id: str, request: SchedulerEventUpdate, s
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/scheduler/{event_id}/play-now")
+@router.post("/scheduler/{event_id}/play-now", dependencies=[Depends(require_permission(PERM_RUN_NOW_SCHEDULER))])
 async def play_scheduler_event_now(event_id: str, session: AsyncSession = Depends(get_session)):
     """Execute a scheduler event immediately (Play Now).
     
@@ -787,7 +926,7 @@ async def play_scheduler_event_now(event_id: str, session: AsyncSession = Depend
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.delete("/scheduler/{event_id}")
+@router.delete("/scheduler/{event_id}", dependencies=[Depends(require_permission(PERM_MANAGE_SCHEDULER))])
 async def delete_scheduler_event(event_id: str, session: AsyncSession = Depends(get_session)):
     """Delete a scheduler event by ID."""
     from sqlalchemy import select
@@ -854,7 +993,7 @@ async def get_dsp_config(session: AsyncSession = Depends(get_session)):
     return default_config
 
 
-@router.put("/dsp")
+@router.put("/dsp", dependencies=[Depends(require_permission(PERM_EDIT_DSP))])
 async def update_dsp_config(
     config: List[Dict[str, Any]],
     session: AsyncSession = Depends(get_session),
@@ -928,7 +1067,7 @@ async def get_tts_config(session: AsyncSession = Depends(get_session)):
     raise HTTPException(status_code=404, detail="TTS config not found")
 
 
-@router.put("/tts/config", response_model=TimeTempConfigResponse)
+@router.put("/tts/config", response_model=TimeTempConfigResponse, dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 
 async def update_tts_config(
     request: TimeTempConfigUpdate,
@@ -979,6 +1118,33 @@ async def update_tts_config(
         )
 
 
+@router.post("/tts/bulletin/preview")
+async def preview_dynamic_bulletin(session: AsyncSession = Depends(get_session)):
+    """Preview a dynamic TTS news + weather bulletin script."""
+    from app.services.tts_announcer import build_dynamic_bulletin_script
+    script = await build_dynamic_bulletin_script(session)
+    return {"script": script}
+
+
+@router.post("/tts/bulletin/trigger", dependencies=[Depends(require_permission(PERM_RUN_NOW_SCHEDULER))])
+async def trigger_dynamic_bulletin(session: AsyncSession = Depends(get_session)):
+    """Generate, synthesize, and play a dynamic TTS news + weather bulletin."""
+    from app.services.tts_announcer import build_dynamic_bulletin_script, load_tts_config, synthesize_tts
+    config = await load_tts_config(session)
+    script = await build_dynamic_bulletin_script(session)
+    wav_path = await synthesize_tts(script, config)
+    played = False
+    if wav_path:
+        engine = get_engine()
+        played = engine.play_tts_announcement(wav_path, config=config)
+    return {
+        "status": "ok" if (wav_path and played) else ("synthesized" if wav_path else "script_only"),
+        "played": played,
+        "script": script,
+        "wav_path": wav_path,
+    }
+
+
 @router.get("/tts/voices")
 
 async def list_tts_voices():
@@ -997,7 +1163,7 @@ async def list_tts_voices():
     return await get_voices()
 
 
-@router.post("/tts/voices/install")
+@router.post("/tts/voices/install", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def install_tts_voice(voice: str):
     """
     Download and install a Piper TTS voice model from HuggingFace.
@@ -1039,7 +1205,7 @@ async def install_tts_voice(voice: str):
         )
 
 
-@router.delete("/tts/voices/{voice}")
+@router.delete("/tts/voices/{voice}", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def delete_tts_voice(voice: str):
     """
     Delete an installed Piper TTS voice model from disk.
@@ -1065,7 +1231,7 @@ async def delete_tts_voice(voice: str):
         )
 
 
-@router.post("/tts/trigger", response_model=TTSAnnouncementResponse)
+@router.post("/tts/trigger", response_model=TTSAnnouncementResponse, dependencies=[Depends(require_permission(PERM_RUN_NOW_SCHEDULER))])
 async def trigger_tts_announcement(
     background_tasks: BackgroundTasks,
     session: AsyncSession = Depends(get_session),

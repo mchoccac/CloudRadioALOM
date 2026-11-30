@@ -1,5 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { Mic, Square, Play, Save, Trash2, X } from 'lucide-react';
+import { useToast } from '../lib/ToastContext';
+import { useI18n } from '../lib/I18nContext';
 
 interface VoiceTrackerPanelProps {
   onClose?: () => void;
@@ -7,6 +9,8 @@ interface VoiceTrackerPanelProps {
 }
 
 export function VoiceTrackerPanel({ onClose, onVoiceTrackSaved }: VoiceTrackerPanelProps) {
+  const { toast } = useToast();
+  const { dict } = useI18n();
   const [isRecording, setIsRecording] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
@@ -41,7 +45,7 @@ export function VoiceTrackerPanel({ onClose, onVoiceTrackSaved }: VoiceTrackerPa
       setIsRecording(true);
     } catch (err) {
       console.error("Error accessing microphone:", err);
-      alert("No se pudo acceder al micrófono.");
+      toast({ type: 'error', message: 'No se pudo acceder al micrófono.' });
     }
   };
 
@@ -86,7 +90,7 @@ export function VoiceTrackerPanel({ onClose, onVoiceTrackSaved }: VoiceTrackerPa
       
     } catch (error) {
       console.error("Failed to save voice track:", error);
-      alert("Error al guardar el Voice Track");
+      toast({ type: 'error', message: 'Error al guardar el Voice Track' });
     } finally {
       setIsSaving(false);
     }
@@ -100,14 +104,14 @@ export function VoiceTrackerPanel({ onClose, onVoiceTrackSaved }: VoiceTrackerPa
   };
 
   return (
-    <div className="w-full bg-slate-900 border border-slate-700 text-white rounded-xl overflow-hidden shadow-2xl">
-      <div className="flex flex-row items-center justify-between p-4 border-b border-slate-800">
+    <div className="w-full bg-studio-surface border border-studio-border text-studio-text rounded-xl overflow-hidden shadow-2xl">
+      <div className="flex flex-row items-center justify-between p-4 border-b border-studio-border">
         <h3 className="text-lg font-bold flex items-center gap-2">
           <Mic className="w-5 h-5 text-indigo-400" />
-          Voice Tracker
+          {dict.voiceTracker.title}
         </h3>
         {onClose && (
-          <button onClick={onClose} className="text-slate-400 hover:text-white">
+          <button onClick={onClose} className="text-studio-text-dim hover:text-studio-text">
             <X className="w-5 h-5" />
           </button>
         )}
@@ -119,20 +123,20 @@ export function VoiceTrackerPanel({ onClose, onVoiceTrackSaved }: VoiceTrackerPa
           {!isRecording && !audioBlob && (
             <button
               onClick={startRecording}
-              className="flex items-center gap-2 px-6 py-3 bg-red-600 hover:bg-red-700 rounded-full font-bold transition-all"
+              className="flex items-center gap-2 px-6 py-3 bg-red-600 hover:bg-red-700 text-white rounded-full font-bold transition-all"
             >
               <Mic className="w-5 h-5" />
-              Record Voice Track
+              {dict.voiceTracker.recordBtn}
             </button>
           )}
 
           {isRecording && (
             <button
               onClick={stopRecording}
-              className="flex items-center gap-2 px-6 py-3 bg-slate-700 hover:bg-slate-600 rounded-full font-bold animate-pulse"
+              className="flex items-center gap-2 px-6 py-3 bg-studio-surface-2 hover:bg-studio-border text-studio-text rounded-full font-bold animate-pulse"
             >
               <Square className="w-5 h-5 text-red-500" />
-              Stop Recording
+              {dict.voiceTracker.stopBtn}
             </button>
           )}
 
@@ -140,9 +144,9 @@ export function VoiceTrackerPanel({ onClose, onVoiceTrackSaved }: VoiceTrackerPa
             <div className="flex gap-2">
               <button
                 onClick={discardRecording}
-                className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-slate-300"
+                className="flex items-center gap-2 px-4 py-2 bg-studio-surface-2 hover:bg-studio-border rounded-lg text-studio-text"
               >
-                <Trash2 className="w-4 h-4" /> Discard
+                <Trash2 className="w-4 h-4" /> {dict.voiceTracker.discardBtn}
               </button>
             </div>
           )}
@@ -150,40 +154,40 @@ export function VoiceTrackerPanel({ onClose, onVoiceTrackSaved }: VoiceTrackerPa
 
         {/* Audio Preview */}
         {audioUrl && (
-          <div className="bg-slate-950 p-4 rounded-xl border border-slate-800">
+          <div className="bg-studio-bg p-4 rounded-xl border border-studio-border">
             <audio src={audioUrl} controls className="w-full" />
             
             <div className="mt-4 grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <label className="text-sm text-slate-400">Intro Overlap (segundos)</label>
+                <label className="text-sm text-studio-text-dim">{dict.voiceTracker.introOverlapLabel}</label>
                 <input 
                   type="number" 
                   step="0.1" 
                   min="0"
                   value={introOverlap}
                   onChange={(e) => setIntroOverlap(parseFloat(e.target.value))}
-                  className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white"
+                  className="w-full bg-studio-surface border border-studio-border rounded p-2 text-studio-text"
                 />
-                <p className="text-xs text-slate-500">Fades the current song X seconds before it ends.</p>
+                <p className="text-xs text-studio-text-dim">{dict.voiceTracker.introOverlapHint}</p>
               </div>
               <div className="space-y-2">
-                <label className="text-sm text-slate-400">Outro Overlap (segundos)</label>
+                <label className="text-sm text-studio-text-dim">{dict.voiceTracker.outroOverlapLabel}</label>
                 <input 
                   type="number" 
                   step="0.1" 
                   min="0"
                   value={outroOverlap}
                   onChange={(e) => setOutroOverlap(parseFloat(e.target.value))}
-                  className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white"
+                  className="w-full bg-studio-surface border border-studio-border rounded p-2 text-studio-text"
                 />
-                <p className="text-xs text-slate-500">Starts the next song X seconds before the voice track ends.</p>
+                <p className="text-xs text-studio-text-dim">{dict.voiceTracker.outroOverlapHint}</p>
               </div>
             </div>
 
             <button
               onClick={saveVoiceTrack}
               disabled={isSaving}
-              className="mt-6 w-full flex justify-center items-center gap-2 px-4 py-3 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg font-bold"
+              className="mt-6 w-full flex justify-center items-center gap-2 px-4 py-3 bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50 rounded-lg font-bold"
             >
               <Save className="w-5 h-5" />
               {isSaving ? "Saving and Processing..." : "Save Voice Track"}

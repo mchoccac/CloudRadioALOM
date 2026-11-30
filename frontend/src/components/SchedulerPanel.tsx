@@ -1,8 +1,27 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, type ReactNode } from 'react';
+import {
+  DndContext,
+  closestCenter,
+  PointerSensor,
+  KeyboardSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { SchedulerEvent, AudioFile } from '../lib/types';
 import { useConfirmDialog } from './ConfirmDialog';
+import { useToast } from '../lib/ToastContext';
+import { useI18n } from '../lib/I18nContext';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -104,6 +123,12 @@ const ACTION_OPTIONS = [
 ];
 
 function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps) {
+  const { toast } = useToast();
+  const { dict, t } = useI18n();
+  const actionOptions = ACTION_OPTIONS.map((o) => ({
+    ...o,
+    label: dict.schedulerPanel.actions[o.value as keyof typeof dict.schedulerPanel.actions] || o.label,
+  }));
   const [name, setName] = useState(editEvent?.name || '');
   const [selectedAction, setSelectedAction] = useState(editEvent?.action || 'play');
   const [selectedFile, setSelectedFile] = useState(editEvent?.filename || '');
@@ -178,7 +203,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
       }
     } catch (err) {
       console.error('[Scheduler] Upload failed:', err);
-      alert('Error uploading file: ' + (err instanceof Error ? err.message : 'Unknown error'));
+      toast({ type: 'error', message: t(dict.schedulerPanel.uploadError, { error: err instanceof Error ? err.message : 'Unknown error' }) });
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -222,7 +247,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
     if (triggerType === 'dtmf') {
       // DTMF-triggered event: no time-based scheduling needed
       if (!dtmfSequence) {
-        alert('Please enter a DTMF sequence.');
+        toast({ type: 'warning', message: dict.schedulerPanel.dtmfRequired });
         return;
       }
       onSave({
@@ -247,7 +272,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
     } else {
       if (!recurringHour || !recurringMinute) return;
       if (!days.some(Boolean)) {
-        alert('Please select at least one day of the week.');
+        toast({ type: 'warning', message: 'Please select at least one day of the week.' });
         return;
       }
       onSave({
@@ -266,7 +291,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
         {/* Header */}
         <div className="flex-none flex items-center justify-between px-4 py-3 border-b border-studio-border">
           <h2 className="text-sm font-bold text-studio-text">
-            {editEvent ? '✏️ Edit Scheduled Event' : '📢 Schedule Ad'}
+            {editEvent ? `✏️ ${dict.schedulerPanel.modalTitleEdit}` : `📢 ${dict.schedulerPanel.modalTitleAdd}`}
           </h2>
           <button onClick={onClose} className="text-studio-text-dim hover:text-studio-text text-lg leading-none">&times;</button>
         </div>
@@ -275,12 +300,12 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
         <div className="flex-1 p-4 space-y-4 overflow-y-auto">
           {/* Name */}
           <div>
-            <label className="block text-xs text-studio-text-dim mb-1">Event Name</label>
+            <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.eventNameLabel}</label>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder={needsFile ? "e.g. Coca-Cola Ad" : "e.g. Hourly Time & Temp"}
+              placeholder={dict.schedulerPanel.eventNamePlaceholder}
               className="w-full px-3 py-2 text-xs rounded bg-studio-surface-2 border border-studio-border
                          text-studio-text placeholder-studio-text-dim/50
                          focus:outline-none focus:border-studio-accent"
@@ -289,14 +314,14 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
 
           {/* Action Type */}
           <div>
-            <label className="block text-xs text-studio-text-dim mb-1">Action Type</label>
+            <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.actionLabel}</label>
             <select
               value={selectedAction}
               onChange={(e) => setSelectedAction(e.target.value)}
               className="w-full px-3 py-2 text-xs rounded bg-studio-surface-2 border border-studio-border
                          text-studio-text focus:outline-none focus:border-studio-accent"
             >
-              {ACTION_OPTIONS.map((opt) => (
+              {actionOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>{opt.label}</option>
               ))}
             </select>
@@ -304,7 +329,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
 
           {/* File upload + selector (only for actions that need a file) */}
           {needsFile && <div>
-            <label className="block text-xs text-studio-text-dim mb-1">Audio File</label>
+            <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.audioFileLabel}</label>
             
             {/* Upload button */}
             <div className="flex items-center gap-2 mb-2">
@@ -325,14 +350,14 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                   {uploading ? (
                     <>
                       <div className="w-3 h-3 border-2 border-studio-accent/30 border-t-studio-accent rounded-full animate-spin" />
-                      Uploading...
+                      {dict.schedulerPanel.uploading}
                     </>
                   ) : (
                     <>
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                         <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" />
                       </svg>
-                      Upload file from your computer
+                      {dict.schedulerPanel.uploadAudio}
                     </>
                   )}
                 </div>
@@ -346,7 +371,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
               className="w-full px-3 py-2 text-xs rounded bg-studio-surface-2 border border-studio-border
                          text-studio-text focus:outline-none focus:border-studio-accent"
             >
-              <option value="">Select existing file...</option>
+              <option value="">{dict.schedulerPanel.selectAudio}</option>
               {localFiles.map((f) => (
                 <option key={f.filename} value={f.filename}>{f.name || f.filename}</option>
               ))}
@@ -355,7 +380,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
 
           {/* ─── Trigger Type: Time vs DTMF ─────────────────────── */}
           <div>
-            <label className="block text-xs text-studio-text-dim mb-1">Trigger Type</label>
+            <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.triggerTypeLabel}</label>
             <div className="flex gap-2">
               <button
                 onClick={() => setTriggerType('time')}
@@ -365,7 +390,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                     : 'bg-studio-surface-2 border-studio-border text-studio-text-dim hover:text-studio-text'
                   }`}
               >
-                ⏰ By Schedule
+                ⏰ {dict.schedulerPanel.triggerTime}
               </button>
               <button
                 onClick={() => setTriggerType('dtmf')}
@@ -375,7 +400,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                     : 'bg-studio-surface-2 border-studio-border text-studio-text-dim hover:text-studio-text'
                   }`}
               >
-                📞 By DTMF Tone
+                📞 {dict.schedulerPanel.triggerDtmf}
               </button>
             </div>
           </div>
@@ -384,19 +409,19 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
           {triggerType === 'dtmf' && (
             <div>
               <label className="block text-xs text-studio-text-dim mb-1">
-                DTMF Sequence <span className="text-studio-accent">*</span>
+                {dict.schedulerPanel.dtmfSequenceLabel} <span className="text-studio-accent">*</span>
               </label>
               <input
                 type="text"
                 value={dtmfSequence}
                 onChange={(e) => setDtmfSequence(e.target.value)}
-                placeholder="e.g. *123# or 45A"
+                placeholder={dict.schedulerPanel.dtmfSequencePlaceholder}
                 className="w-full px-3 py-2 text-xs rounded bg-studio-surface-2 border border-studio-border
                            text-studio-text placeholder-studio-text-dim/50 font-mono tracking-widest
                            focus:outline-none focus:border-studio-accent"
               />
               <p className="text-[9px] text-studio-text-dim mt-1">
-                Valid characters: 0-9, *, #, A, B, C, D
+                {dict.schedulerPanel.dtmfHint}
               </p>
             </div>
           )}
@@ -406,7 +431,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
             <>
               {/* Schedule type toggle */}
               <div>
-                <label className="block text-xs text-studio-text-dim mb-1">Schedule Type</label>
+                <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.scheduleTypeLabel}</label>
                 <div className="flex gap-2">
                   <button
                     onClick={() => setScheduleType('one-time')}
@@ -416,7 +441,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                         : 'bg-studio-surface-2 border-studio-border text-studio-text-dim hover:text-studio-text'
                       }`}
                   >
-                    One-time
+                    {dict.schedulerPanel.oneTime}
                   </button>
                   <button
                     onClick={() => setScheduleType('recurring')}
@@ -426,7 +451,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                         : 'bg-studio-surface-2 border-studio-border text-studio-text-dim hover:text-studio-text'
                       }`}
                   >
-                    Recurring
+                    {dict.schedulerPanel.recurring}
                   </button>
                 </div>
               </div>
@@ -435,7 +460,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
               {scheduleType === 'one-time' && (
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs text-studio-text-dim mb-1">Date</label>
+                    <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.dateLabel}</label>
                     <input
                       type="date"
                       value={scheduledDate}
@@ -445,7 +470,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-studio-text-dim mb-1">Time</label>
+                    <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.timeLabel}</label>
                     <input
                       type="time"
                       value={scheduledTime}
@@ -461,9 +486,9 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
               {scheduleType === 'recurring' && (
                 <>
                   <div>
-                    <label className="block text-xs text-studio-text-dim mb-1">Days of Week</label>
+                    <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.daysOfWeekLabel}</label>
                     <div className="flex gap-1">
-                      {DAY_NAMES.map((day, idx) => (
+                      {dict.schedulerPanel.days.map((day, idx) => (
                         <button
                           key={day}
                           onClick={() => toggleDay(idx)}
@@ -480,7 +505,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs text-studio-text-dim mb-1">Hour</label>
+                      <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.hourLabel}</label>
                       <input
                         type="text"
                         inputMode="numeric"
@@ -503,7 +528,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                       />
                     </div>
                     <div>
-                      <label className="block text-xs text-studio-text-dim mb-1">Minute</label>
+                      <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.minuteLabel}</label>
                       <input
                         type="text"
                         inputMode="numeric"
@@ -534,16 +559,16 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
           {/* Insert Position */}
           {!overlay && (
             <div>
-              <label className="block text-xs text-studio-text-dim mb-1">Insert Position</label>
+              <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.insertPositionLabel}</label>
               <select
                 value={insertPosition}
                 onChange={(e) => setInsertPosition(e.target.value)}
                 className="w-full px-3 py-2 text-xs rounded bg-studio-surface-2 border border-studio-border
                            text-studio-text focus:outline-none focus:border-studio-accent"
               >
-                <option value="queue_after_current">Queue after the playing track</option>
-                <option value="insert_at_end">Insert at the end of the playlist</option>
-                <option value="replace_playlist">Replace playlist</option>
+                <option value="queue_after_current">{dict.schedulerPanel.insertAfterCurrent}</option>
+                <option value="insert_at_end">{dict.schedulerPanel.insertAtEnd}</option>
+                <option value="replace_playlist">{dict.schedulerPanel.insertReplace}</option>
               </select>
             </div>
           )}
@@ -557,7 +582,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                 onChange={(e) => setEnabled(e.target.checked)}
                 className="rounded border-studio-border bg-studio-surface-2 text-studio-accent focus:ring-studio-accent focus:ring-offset-0"
               />
-              <span className="text-xs text-studio-text">Enabled event</span>
+              <span className="text-xs text-studio-text">{dict.schedulerPanel.enabledEvent}</span>
             </label>
 
             <label className="flex items-center gap-2 cursor-pointer">
@@ -567,7 +592,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                 onChange={(e) => setDoNotRunIfStopped(e.target.checked)}
                 className="rounded border-studio-border bg-studio-surface-2 text-studio-accent focus:ring-studio-accent focus:ring-offset-0"
               />
-              <span className="text-xs text-studio-text">Do not run if the playlist is stopped</span>
+              <span className="text-xs text-studio-text">{dict.schedulerPanel.doNotRunIfStopped}</span>
             </label>
 
             <label className="flex items-center gap-2 cursor-pointer">
@@ -577,7 +602,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                 onChange={(e) => setRunImmediately(e.target.checked)}
                 className="rounded border-studio-border bg-studio-surface-2 text-studio-accent focus:ring-studio-accent focus:ring-offset-0"
               />
-              <span className="text-xs text-studio-text">Run scheduled launch without waiting for current track to finish</span>
+              <span className="text-xs text-studio-text">{dict.schedulerPanel.runImmediately}</span>
             </label>
 
             <label className="flex items-center gap-2 cursor-pointer">
@@ -587,7 +612,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                 onChange={(e) => setPausePlaylist(e.target.checked)}
                 className="rounded border-studio-border bg-studio-surface-2 text-studio-accent focus:ring-studio-accent focus:ring-offset-0"
               />
-              <span className="text-xs text-studio-text">Pause the playlist while event is playing</span>
+              <span className="text-xs text-studio-text">{dict.schedulerPanel.pausePlaylist}</span>
             </label>
 
             {!overlay && (
@@ -598,7 +623,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                   onChange={(e) => setShuffleBeforeInsert(e.target.checked)}
                   className="rounded border-studio-border bg-studio-surface-2 text-studio-accent focus:ring-studio-accent focus:ring-offset-0"
                 />
-                <span className="text-xs text-studio-text">Shuffle the playlist before inserting</span>
+                <span className="text-xs text-studio-text">{dict.schedulerPanel.shuffleBeforeInsert}</span>
               </label>
             )}
 
@@ -612,14 +637,14 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
                              focus:ring-studio-accent focus:ring-offset-0"
                 />
                 <span className="text-xs text-studio-text">
-                  Play as overlay (mixes over current audio)
+                  {dict.schedulerPanel.playAsOverlay}
                 </span>
               </label>
               
               {overlay && (
                 <div className="mt-2 ml-6">
                   <div className="flex justify-between items-center mb-1">
-                    <label className="text-xs text-studio-text-dim">Music ducking level: {(playlistVolume * 100).toFixed(0)}%</label>
+                    <label className="text-xs text-studio-text-dim">{t(dict.schedulerPanel.duckingLevel, { pct: (playlistVolume * 100).toFixed(0) })}</label>
                   </div>
                   <input
                     type="range"
@@ -637,14 +662,14 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
 
           {/* Intro file (only for actions that need a file) */}
           {needsFile && <div>
-            <label className="block text-xs text-studio-text-dim mb-1">Sweeper (Intro) (optional)</label>
+            <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.sweeperIntroLabel}</label>
             <select
               value={introFile}
               onChange={(e) => setIntroFile(e.target.value)}
               className="w-full px-3 py-2 text-xs rounded bg-studio-surface-2 border border-studio-border
                          text-studio-text focus:outline-none focus:border-studio-accent"
             >
-              <option value="">No intro</option>
+              <option value="">{dict.schedulerPanel.noIntro}</option>
               {localFiles.map((f) => (
                 <option key={`intro-${f.filename}`} value={f.filename}>{f.name}</option>
               ))}
@@ -653,14 +678,14 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
 
           {/* Outro file (only for actions that need a file) */}
           {needsFile && <div>
-            <label className="block text-xs text-studio-text-dim mb-1">Outro (optional)</label>
+            <label className="block text-xs text-studio-text-dim mb-1">{dict.schedulerPanel.outroLabel}</label>
             <select
               value={outroFile}
               onChange={(e) => setOutroFile(e.target.value)}
               className="w-full px-3 py-2 text-xs rounded bg-studio-surface-2 border border-studio-border
                          text-studio-text focus:outline-none focus:border-studio-accent"
             >
-              <option value="">No outro</option>
+              <option value="">{dict.schedulerPanel.noOutro}</option>
               {localFiles.map((f) => (
                 <option key={`outro-${f.filename}`} value={f.filename}>{f.name}</option>
               ))}
@@ -674,7 +699,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
             onClick={onClose}
             className="text-xs px-4 py-2 rounded bg-studio-surface-2 text-studio-text-dim hover:text-studio-text transition-colors"
           >
-            Cancel
+            {dict.common.cancel}
           </button>
           <button
             onClick={handleSave}
@@ -682,10 +707,45 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
             className="text-xs px-4 py-2 rounded bg-studio-accent text-white hover:bg-studio-accent-hover
                        disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
-            {editEvent ? 'Update' : 'Schedule'}
+            {editEvent ? dict.schedulerPanel.updateBtn : dict.schedulerPanel.scheduleBtn}
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ─── Sortable Row Wrapper ───────────────────────────────────────────────
+
+function SortableSchedulerRow({
+  id,
+  className,
+  children,
+}: {
+  id: string;
+  className: string;
+  children: ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.6 : 1,
+  };
+
+  return (
+    <div ref={setNodeRef} style={style} className={className}>
+      <button
+        type="button"
+        {...attributes}
+        {...listeners}
+        data-testid="scheduler-drag-handle"
+        className="shrink-0 cursor-grab active:cursor-grabbing text-studio-text-dim/60 hover:text-studio-text px-0.5 select-none"
+        title="Drag to reorder"
+      >
+        ⠿
+      </button>
+      {children}
     </div>
   );
 }
@@ -694,6 +754,8 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
 
 export function SchedulerPanel() {
   const { confirm, DialogComponent } = useConfirmDialog();
+  const { toast } = useToast();
+  const { dict, t } = useI18n();
   const [events, setEvents] = useState<SchedulerEvent[]>([]);
   const [files, setFiles] = useState<AudioFile[]>([]);
   const [showModal, setShowModal] = useState(false);
@@ -826,16 +888,16 @@ export function SchedulerPanel() {
       fetchEvents();
     } catch (err) {
       console.error('[Scheduler] Failed to save event:', err);
-      alert('Error saving event: ' + (err instanceof Error ? err.message : 'Unknown error'));
+      toast({ type: 'error', message: t(dict.schedulerPanel.saveEventError, { error: err instanceof Error ? err.message : 'Unknown error' }) });
     }
   };
 
   // Delete event
   const handleDelete = async (eventId: string) => {
     const confirmed = await confirm({
-      title: 'Delete Event',
-      message: 'Delete this scheduled event?',
-      confirmLabel: 'Delete',
+      title: dict.schedulerPanel.deleteEventTitle,
+      message: dict.schedulerPanel.deleteEventConfirm,
+      confirmLabel: dict.schedulerPanel.delete,
       variant: 'danger',
     });
     if (!confirmed) return;
@@ -864,7 +926,7 @@ export function SchedulerPanel() {
       fetchEvents();
     } catch (err) {
       console.error('[Scheduler] Failed to play now:', err);
-      alert('Error playing now: ' + (err instanceof Error ? err.message : 'Unknown error'));
+      toast({ type: 'error', message: 'Error playing now: ' + (err instanceof Error ? err.message : 'Unknown error') });
     }
   };
 
@@ -874,10 +936,41 @@ export function SchedulerPanel() {
     setShowModal(true);
   };
 
-  // Filter upcoming one-time events
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
+
+  const handleDragEnd = async (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+
+    const oldIndex = events.findIndex((e) => e.id === active.id);
+    const newIndex = events.findIndex((e) => e.id === over.id);
+    if (oldIndex === -1 || newIndex === -1) return;
+
+    const previousEvents = events;
+    const reordered = arrayMove(events, oldIndex, newIndex);
+    setEvents(reordered);
+
+    try {
+      const res = await fetch(`${API_BASE}/api/scheduler/reorder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event_ids: reordered.map((e) => e.id) }),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+    } catch (err) {
+      console.error('[Scheduler] Failed to persist order:', err);
+      setEvents(previousEvents);
+    }
+  };
+
+  // Filter upcoming one-time events (preserving backend/custom sort_order)
   const upcomingEvents = events
-    .filter((e) => e.scheduled_at && e.enabled)
-    .sort((a, b) => new Date(a.scheduled_at!).getTime() - new Date(b.scheduled_at!).getTime());
+    .filter((e) => e.scheduled_at && e.enabled);
 
   // Recurring events (no scheduled_at, but have days_of_week)
   const recurringEvents = events
@@ -890,21 +983,21 @@ export function SchedulerPanel() {
   const nextEvent = upcomingEvents[0];
 
   return (
-    <div className="panel h-full flex flex-col">
+    <div data-tour="scheduler" className="panel h-full flex flex-col">
       {/* Header */}
       <div className="panel-header flex items-center justify-between">
-        <span>📢 SCHEDULER</span>
+        <span>📢 {dict.schedulerPanel.title}</span>
         <div className="flex items-center gap-2">
           <span className="text-xs font-normal text-studio-text-dim">
-            {upcomingEvents.length + recurringEvents.length + dtmfEvents.length} events
+            {dict.schedulerPanel.eventsCount.replace('{count}', String(upcomingEvents.length + recurringEvents.length + dtmfEvents.length))}
           </span>
           <button
             onClick={() => { setEditEvent(null); setShowModal(true); }}
             className="text-xs px-2 py-1 rounded bg-studio-accent/20 text-studio-accent border border-studio-accent/30
                        hover:bg-studio-accent/30 transition-colors"
-            title="Add scheduled event"
+            title={dict.schedulerPanel.addTitle}
           >
-            + Add
+            {dict.schedulerPanel.addBtn}
           </button>
         </div>
       </div>
@@ -912,7 +1005,7 @@ export function SchedulerPanel() {
       {/* Next event countdown */}
       {nextEvent && (
         <div className="mx-3 mt-2 px-3 py-2 rounded bg-studio-accent/10 border border-studio-accent/20">
-          <div className="text-[10px] text-studio-text-dim uppercase tracking-wider">Next Up</div>
+          <div className="text-[10px] text-studio-text-dim uppercase tracking-wider">{dict.schedulerPanel.nextUp}</div>
           <div className="text-sm font-bold text-studio-accent truncate">{nextEvent.name}</div>
           <div className="flex items-center justify-between mt-1">
             <span className="text-xs text-studio-text-dim">{formatScheduledAt(nextEvent.scheduled_at)}</span>
@@ -932,26 +1025,29 @@ export function SchedulerPanel() {
         ) : upcomingEvents.length === 0 && recurringEvents.length === 0 && dtmfEvents.length === 0 ? (
           <div className="flex items-center justify-center h-full text-studio-text-dim text-xs px-4 text-center">
             <div>
-              <p className="mb-1">No scheduled events</p>
-              <p className="text-[10px]">Click "+ Add" to schedule an ad</p>
+              <p className="mb-1">{dict.schedulerPanel.noEvents}</p>
+              <p className="text-[10px]">{dict.schedulerPanel.noEventsHint}</p>
             </div>
           </div>
         ) : (
-          <div className="divide-y divide-studio-border/50">
-            {/* One-time events */}
-            {upcomingEvents.map((event) => {
-              const eventTime = new Date(event.scheduled_at!).getTime();
-              const isPast = eventTime < now;
-              const isSoon = !isPast && (eventTime - now) < 60000;
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+            <div className="divide-y divide-studio-border/50">
+              {/* One-time events */}
+              <SortableContext items={upcomingEvents.map((e) => e.id)} strategy={verticalListSortingStrategy}>
+                {upcomingEvents.map((event) => {
+                  const eventTime = new Date(event.scheduled_at!).getTime();
+                  const isPast = eventTime < now;
+                  const isSoon = !isPast && (eventTime - now) < 60000;
 
-              return (
-                <div
-                  key={event.id}
-                  className={`flex items-center gap-2 px-3 py-2.5 transition-colors
-                    ${isSoon ? 'bg-studio-accent/10 border-l-2 border-l-studio-accent' : ''}
-                    ${isPast ? 'opacity-40' : 'hover:bg-studio-surface-2'}
-                  `}
-                >
+                  return (
+                    <SortableSchedulerRow
+                      key={event.id}
+                      id={event.id}
+                      className={`flex items-center gap-2 px-3 py-2.5 transition-colors
+                        ${isSoon ? 'bg-studio-accent/10 border-l-2 border-l-studio-accent' : ''}
+                        ${isPast ? 'opacity-40' : 'hover:bg-studio-surface-2'}
+                      `}
+                    >
                   {/* Time */}
                   <div className="text-[10px] font-mono text-studio-text-dim shrink-0 w-16">
                     {formatScheduledAt(event.scheduled_at)}
@@ -1021,21 +1117,24 @@ export function SchedulerPanel() {
                       <path d="M18 6L6 18M6 6l12 12" />
                     </svg>
                   </button>
-                </div>
-              );
-            })}
+                    </SortableSchedulerRow>
+                  );
+                })}
+              </SortableContext>
 
-            {/* Recurring events section */}
-            {recurringEvents.length > 0 && (
-              <>
-                <div className="px-3 py-1.5 bg-studio-surface-2/50">
-                  <span className="text-[9px] font-bold text-studio-text-dim uppercase tracking-wider">Recurring</span>
-                </div>
-                {recurringEvents.map((event) => (
-                  <div
-                    key={event.id}
-                    className="flex items-center gap-2 px-3 py-2.5 hover:bg-studio-surface-2 transition-colors"
-                  >
+              {/* Recurring events section */}
+              {recurringEvents.length > 0 && (
+                <>
+                  <div className="px-3 py-1.5 bg-studio-surface-2/50">
+                    <span className="text-[9px] font-bold text-studio-text-dim uppercase tracking-wider">{dict.schedulerPanel.recurring}</span>
+                  </div>
+                  <SortableContext items={recurringEvents.map((e) => e.id)} strategy={verticalListSortingStrategy}>
+                    {recurringEvents.map((event) => (
+                      <SortableSchedulerRow
+                        key={event.id}
+                        id={event.id}
+                        className="flex items-center gap-2 px-3 py-2.5 hover:bg-studio-surface-2 transition-colors"
+                      >
                     {/* Days */}
                     <div className="text-[9px] font-mono text-studio-text-dim shrink-0 w-16">
                       {event.hour.toString().padStart(2, '0')}:{event.minute.toString().padStart(2, '0')}
@@ -1091,22 +1190,25 @@ export function SchedulerPanel() {
                         <path d="M18 6L6 18M6 6l12 12" />
                       </svg>
                     </button>
-                  </div>
-                ))}
-              </>
-            )}
+                      </SortableSchedulerRow>
+                    ))}
+                  </SortableContext>
+                </>
+              )}
 
-            {/* DTMF-triggered events section */}
-            {dtmfEvents.length > 0 && (
-              <>
-                <div className="px-3 py-1.5 bg-studio-surface-2/50">
-                  <span className="text-[9px] font-bold text-studio-text-dim uppercase tracking-wider">DTMF Armed</span>
-                </div>
-                {dtmfEvents.map((event) => (
-                  <div
-                    key={event.id}
-                    className="flex items-center gap-2 px-3 py-2.5 hover:bg-studio-surface-2 transition-colors"
-                  >
+              {/* DTMF-triggered events section */}
+              {dtmfEvents.length > 0 && (
+                <>
+                  <div className="px-3 py-1.5 bg-studio-surface-2/50">
+                    <span className="text-[9px] font-bold text-studio-text-dim uppercase tracking-wider">{dict.schedulerPanel.dtmfArmed}</span>
+                  </div>
+                  <SortableContext items={dtmfEvents.map((e) => e.id)} strategy={verticalListSortingStrategy}>
+                    {dtmfEvents.map((event) => (
+                      <SortableSchedulerRow
+                        key={event.id}
+                        id={event.id}
+                        className="flex items-center gap-2 px-3 py-2.5 hover:bg-studio-surface-2 transition-colors"
+                      >
                     {/* DTMF badge */}
                     <div className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-studio-success/20 text-studio-success border border-studio-success/30 shrink-0 font-mono">
                       {event.dtmf_sequence || '???'}
@@ -1125,7 +1227,7 @@ export function SchedulerPanel() {
                         {event.name}
                       </div>
                       <div className="text-[10px] text-studio-text-dim truncate">
-                        🎯 Waiting for DTMF signal...
+                        🎯 {dict.schedulerPanel.waitingDtmf}
                       </div>
                     </div>
 
@@ -1162,11 +1264,13 @@ export function SchedulerPanel() {
                         <path d="M18 6L6 18M6 6l12 12" />
                       </svg>
                     </button>
-                  </div>
-                ))}
-              </>
-            )}
-          </div>
+                      </SortableSchedulerRow>
+                    ))}
+                  </SortableContext>
+                </>
+              )}
+            </div>
+          </DndContext>
         )}
       </div>
 

@@ -6,7 +6,8 @@
 'use client';
 
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { TrackStatus, EMPTY_STATUS, WsMessage } from './types';
+import { TrackStatus, WsMessage } from './types';
+import { radioStore, useRadioStructuralStatus } from './RadioStore';
 
 // In development mode, NEXT_PUBLIC_* env vars are not available in the browser bundle.
 // We use a hardcoded default that matches docker-compose configuration.
@@ -35,7 +36,7 @@ interface UseRadioWebSocketReturn {
 }
 
 export function useRadioWebSocket(): UseRadioWebSocketReturn {
-  const [status, setStatus] = useState<TrackStatus>(EMPTY_STATUS);
+  const status = useRadioStructuralStatus();
   const [connected, setConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -65,7 +66,7 @@ export function useRadioWebSocket(): UseRadioWebSocketReturn {
             if (!Array.isArray(data.queue)) {
               data.queue = [];
             }
-            setStatus(data);
+            radioStore.setStatus(data);
           }
         } catch {
           // Ignore non-JSON messages
@@ -103,8 +104,25 @@ export function useRadioWebSocket(): UseRadioWebSocketReturn {
     mountedRef.current = true;
     connect();
 
+    const handleAuthChanged = () => {
+      if (wsRef.current) {
+        wsRef.current.close();
+      } else {
+        connect();
+      }
+    };
+    window.addEventListener('alom-auth-changed', handleAuthChanged);
+
+    const heartbeat = setInterval(() => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ action: 'ping' }));
+      }
+    }, 25000);
+
     return () => {
       mountedRef.current = false;
+      window.removeEventListener('alom-auth-changed', handleAuthChanged);
+      clearInterval(heartbeat);
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
       }

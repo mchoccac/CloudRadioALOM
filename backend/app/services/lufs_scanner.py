@@ -115,6 +115,8 @@ def analyze_lufs(filepath: str) -> Optional[float]:
 
         meter = pyln.Meter(rate)
         lufs = meter.integrated_loudness(audio.astype(np.float64))
+        if not np.isfinite(lufs):
+            return -70.0
         return float(round(lufs, 2))
 
     except ValueError as e:

@@ -212,6 +212,8 @@ async def _run_schema_migrations(conn) -> None:
         ("music_tracks", "mix_out_ms", "INTEGER DEFAULT -1"),
         ("music_tracks", "cue_out_ms", "INTEGER DEFAULT -1"),
         ("music_tracks", "weight", "INTEGER DEFAULT 100"),
+        ("music_tracks", "isrc", "VARCHAR(32) DEFAULT ''"),
+        ("scheduler_events", "sort_order", "INTEGER DEFAULT 0"),
     ]
     is_pg = conn.dialect.name == "postgresql"
     for table, col, col_type in migrations:

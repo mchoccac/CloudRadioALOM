@@ -6,7 +6,7 @@ and file type crossfade overrides.
 """
 
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -18,7 +18,7 @@ from app.models.models import AppSetting, FileType
 from app.config import settings as app_settings
 from app.engine.radio_engine import get_engine
 from app.models.schemas import SilenceDetectorSettings
-from app.auth.deps import get_current_user
+from app.auth.deps import get_current_user, require_permission, PERM_EDIT_SETTINGS, PERM_PLAYBACK_CONTROL
 
 logger = logging.getLogger(__name__)
 
@@ -139,15 +139,22 @@ async def _set_setting(db: AsyncSession, key: str, value: str, description: str 
         db.add(setting)
 
 
+async def _get_settings_batch(db: AsyncSession, keys: List[str]) -> Dict[str, str]:
+    """Fetch multiple settings in a single query to avoid N+1 round-trips."""
+    if not keys:
+        return {}
+    result = await db.execute(select(AppSetting).where(AppSetting.key.in_(keys)))
+    return {row.key: row.value for row in result.scalars().all()}
+
+
 @router.get("/crossfade", response_model=CrossfadeSettings)
 async def get_crossfade_settings(db: AsyncSession = Depends(get_session)):
     """Get global crossfade settings."""
     result: Dict[str, Any] = {}
-    
+    stored = await _get_settings_batch(db, list(CROSSFADE_DEFAULTS.keys()))
+
     for key, default in CROSSFADE_DEFAULTS.items():
-        val = await _get_setting(db, key)
-        if val is None:
-            val = default
+        val = stored.get(key, default)
         
         # Parse to correct type
         short_key = key.replace("crossfade_", "")
@@ -167,11 +174,10 @@ async def get_crossfade_settings(db: AsyncSession = Depends(get_session)):
 async def get_mic_settings(db: AsyncSession = Depends(get_session)):
     """Get global microphone settings."""
     result: Dict[str, Any] = {}
-    
+    stored = await _get_settings_batch(db, list(MIC_DEFAULTS.keys()))
+
     for key, default in MIC_DEFAULTS.items():
-        val = await _get_setting(db, key)
-        if val is None:
-            val = default
+        val = stored.get(key, default)
         
         # Parse to correct type
         short_key = key.replace("mic_", "")
@@ -187,7 +193,7 @@ async def get_mic_settings(db: AsyncSession = Depends(get_session)):
     return MicrophoneSettings(**result)
 
 
-@router.put("/mic", response_model=MicrophoneSettings)
+@router.put("/mic", response_model=MicrophoneSettings, dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def update_mic_settings(
     settings: MicrophoneSettings,
     db: AsyncSession = Depends(get_session),
@@ -239,12 +245,17 @@ async def get_relay_settings(db: AsyncSession = Depends(get_session)):
     return NetworkRelaySettings(**result)
 
 
-@router.put("/relay", response_model=NetworkRelaySettings)
+@router.put("/relay", response_model=NetworkRelaySettings, dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def update_relay_settings(
     settings: NetworkRelaySettings,
     db: AsyncSession = Depends(get_session),
 ):
     """Update network relay settings."""
+    if settings.relay_url:
+        from app.services.metadata_dispatcher import validate_webhook_url
+        if not validate_webhook_url(settings.relay_url):
+            raise HTTPException(status_code=400, detail="Invalid or unsafe relay URL")
+
     await _set_setting(db, "relay_url", settings.relay_url)
     await _set_setting(db, "relay_mode", settings.relay_mode)
     await db.commit()
@@ -259,7 +270,7 @@ async def update_relay_settings(
     return settings
 
 
-@router.put("/crossfade", response_model=CrossfadeSettings)
+@router.put("/crossfade", response_model=CrossfadeSettings, dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def update_crossfade_settings(
     settings: CrossfadeSettings,
     db: AsyncSession = Depends(get_session),
@@ -379,7 +390,7 @@ async def get_silence_settings(db: AsyncSession = Depends(get_session)):
     return SilenceDetectorSettings(**result)
 
 
-@router.put("/silence-detector", response_model=SilenceDetectorSettings)
+@router.put("/silence-detector", response_model=SilenceDetectorSettings, dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def update_silence_settings(
     settings: SilenceDetectorSettings,
     db: AsyncSession = Depends(get_session),
@@ -427,6 +438,9 @@ class UISettings(BaseModel):
     scheduler_collapsed: bool = Field(default=False, description="Scheduler panel collapsed state")
     waveform_style: str = Field(default="neon_stems", description="Waveform visualizer style")
     vu_meter_style: str = Field(default="digital_led", description="VU Meter visualizer style")
+    theme: str = Field(default="dark", description="Studio UI theme: dark | light")
+    language: str = Field(default="en", description="UI language: es | en")
+    tour_completed: bool = Field(default=False, description="Whether Getting Started tour was completed")
 
 
 UI_DEFAULTS = {
@@ -434,6 +448,9 @@ UI_DEFAULTS = {
     "ui_scheduler_collapsed": "false",
     "ui_waveform_style": "neon_stems",
     "ui_vu_meter_style": "digital_led",
+    "ui_theme": "dark",
+    "ui_language": "en",
+    "ui_tour_completed": "false",
 }
 
 UI_DESCRIPTIONS = {
@@ -441,6 +458,9 @@ UI_DESCRIPTIONS = {
     "ui_scheduler_collapsed": "Scheduler panel collapsed state",
     "ui_waveform_style": "Waveform visualizer style",
     "ui_vu_meter_style": "VU Meter visualizer style",
+    "ui_theme": "Studio UI theme (dark/light)",
+    "ui_language": "Studio UI language (es/en)",
+    "ui_tour_completed": "Getting Started tour completion state",
 }
 
 
@@ -453,7 +473,7 @@ async def get_ui_settings(db: AsyncSession = Depends(get_session)):
         if val is None:
             val = default
         short_key = key.replace("ui_", "")
-        if short_key in ["cartwall_collapsed", "scheduler_collapsed"]:
+        if short_key in ["cartwall_collapsed", "scheduler_collapsed", "tour_completed"]:
             result[short_key] = val.lower() == "true"
         else:
             result[short_key] = val
@@ -471,6 +491,9 @@ async def update_ui_settings(
         "scheduler_collapsed": "ui_scheduler_collapsed",
         "waveform_style": "ui_waveform_style",
         "vu_meter_style": "ui_vu_meter_style",
+        "theme": "ui_theme",
+        "language": "ui_language",
+        "tour_completed": "ui_tour_completed",
     }
     for field, key in mapping.items():
         if field in settings:
@@ -499,7 +522,7 @@ class ArchiveEnabledUpdate(BaseModel):
     enabled: bool = Field(default=True, description="Enable stream recording")
 
 
-@router.put("/archive-enabled")
+@router.put("/archive-enabled", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def update_archive_enabled(
     update: ArchiveEnabledUpdate,
     db: AsyncSession = Depends(get_session),
@@ -545,7 +568,7 @@ class ArchiveRetentionUpdate(BaseModel):
     retention_days: int = Field(default=30, ge=1, le=365, description="Retention days for archive files")
 
 
-@router.put("/archive-retention")
+@router.put("/archive-retention", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def update_archive_retention(
     update: ArchiveRetentionUpdate,
     db: AsyncSession = Depends(get_session),
@@ -592,7 +615,7 @@ class ArchiveFormatUpdate(BaseModel):
     format: str = Field(default="mp3", pattern="^(mp3|aac|ogg)$", description="Archive encoding format")
 
 
-@router.put("/archive-format")
+@router.put("/archive-format", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def update_archive_format(
     update: ArchiveFormatUpdate,
     db: AsyncSession = Depends(get_session),
@@ -643,7 +666,7 @@ class ArchiveBitrateUpdate(BaseModel):
     bitrate: int = Field(default=128000, ge=32000, le=320000, description="Bitrate in bps (e.g. 128000 = 128k)")
 
 
-@router.put("/archive-bitrate")
+@router.put("/archive-bitrate", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def update_archive_bitrate(
     update: ArchiveBitrateUpdate,
     db: AsyncSession = Depends(get_session),
@@ -696,7 +719,7 @@ async def get_normalization_settings(db: AsyncSession = Depends(get_session)):
     return NormalizationSettings(target_lufs=float(val))
 
 
-@router.put("/normalization", response_model=NormalizationSettings)
+@router.put("/normalization", response_model=NormalizationSettings, dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def update_normalization_settings(
     settings: NormalizationSettings,
     db: AsyncSession = Depends(get_session),
@@ -757,7 +780,7 @@ async def get_icecast_settings(db: AsyncSession = Depends(get_session)):
             
     return IcecastSettings(**result)
 
-@router.put("/icecast")
+@router.put("/icecast", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def update_icecast_settings(
     settings: IcecastSettings,
     db: AsyncSession = Depends(get_session)
@@ -818,7 +841,7 @@ async def get_volume_settings(db: AsyncSession = Depends(get_session)):
     return VolumeSettings(volume=float(val))
 
 
-@router.put("/volume", response_model=VolumeSettings)
+@router.put("/volume", response_model=VolumeSettings, dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
 async def update_volume_settings(
     settings: VolumeSettings,
     db: AsyncSession = Depends(get_session),
@@ -848,6 +871,51 @@ async def update_volume_settings(
 
 # ─── Generic Settings (key/value) ────────────────────────────────────────
 
+class StudioControllerConfig(BaseModel):
+    hotkeys: Dict[str, str] = Field(
+        default_factory=lambda: {
+            "Space": "play_pause",
+            "KeyN": "next",
+            "KeyS": "stop",
+            "KeyM": "mic_toggle",
+        }
+    )
+    midi: Dict[str, str] = Field(default_factory=dict)  # e.g. {"note:60": "cart_1", "cc:64": "mic_toggle"}
+    midi_enabled: bool = True
+    hotkeys_enabled: bool = True
+
+
+@router.get("/controllers")
+async def get_controller_settings(db: AsyncSession = Depends(get_session)):
+    """Get Studio Controller (Web MIDI + Global Hotkeys) mappings."""
+    import json
+    val = await _get_setting(db, "studio_controllers")
+    if not val:
+        return StudioControllerConfig().model_dump()
+    try:
+        return StudioControllerConfig(**json.loads(val)).model_dump()
+    except Exception:
+        return StudioControllerConfig().model_dump()
+
+
+@router.put("/controllers", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
+async def update_controller_settings(
+    config: StudioControllerConfig,
+    db: AsyncSession = Depends(get_session),
+):
+    """Save Studio Controller (Web MIDI + Global Hotkeys) mappings."""
+    import json
+    payload = config.model_dump()
+    await _set_setting(
+        db,
+        "studio_controllers",
+        json.dumps(payload),
+        "Web MIDI and keyboard hotkey mappings",
+    )
+    await db.commit()
+    return payload
+
+
 class GenericSettingUpdate(BaseModel):
     """Update a single setting by key."""
     value: str
@@ -862,7 +930,7 @@ async def get_setting(key: str, db: AsyncSession = Depends(get_session)):
     return {"key": key, "value": val}
 
 
-@router.put("/{key}")
+@router.put("/{key}", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def update_setting(
     key: str,
     update: GenericSettingUpdate,
@@ -874,7 +942,7 @@ async def update_setting(
     return {"key": key, "value": update.value}
 
 
-@router.put("/file-types/{file_type_id}", response_model=dict)
+@router.put("/file-types/{file_type_id}", response_model=dict, dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def update_file_type(
     file_type_id: str,
     update: FileTypeUpdate,

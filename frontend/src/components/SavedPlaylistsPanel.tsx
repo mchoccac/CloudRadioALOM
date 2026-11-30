@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { SavedPlaylist, PlaylistTrack } from '@/lib/types';
 import { usePlaylists } from '@/lib/usePlaylists';
+import { useI18n } from '@/lib/I18nContext';
 
 interface Props {
   onLoadToQueue: (playlistId: string) => void;
@@ -21,6 +22,7 @@ function formatTime(seconds: number): string {
 }
 
 export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, refreshKey }: Props) {
+  const { dict, t } = useI18n();
   const {
     playlists,
     loading,
@@ -64,7 +66,7 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
   };
 
   const handleDelete = async (id: string, name: string) => {
-    if (!confirm(`Delete playlist "${name}"?`)) return;
+    if (!confirm(t(dict.savedPlaylistsPanel.deleteConfirm, { name }))) return;
     await deletePlaylist(id);
     if (expandedId === id) setExpandedId(null);
   };
@@ -79,15 +81,15 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
   return (
     <div className="panel h-full flex flex-col">
       <div className="panel-header flex items-center justify-between">
-        <span>💾 SAVED PLAYLISTS</span>
+        <span>💾 {dict.savedPlaylistsPanel.title}</span>
         <div className="flex items-center gap-2">
           <button
             onClick={() => setShowCreate(!showCreate)}
             className="text-xs px-2 py-1 rounded bg-studio-accent/20 text-studio-accent hover:bg-studio-accent/30 transition-colors"
           >
-            + New
+            {dict.savedPlaylistsPanel.newBtn}
           </button>
-          <button onClick={onClose} className="text-studio-text-dim hover:text-white text-xs">
+          <button onClick={onClose} className="text-studio-text-dim hover:text-studio-text text-xs">
             ✕
           </button>
         </div>
@@ -100,8 +102,8 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
             type="text"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            placeholder="Playlist name..."
-            className="w-full bg-studio-surface border border-studio-border rounded px-2 py-1.5 text-sm text-white mb-2"
+            placeholder={dict.savedPlaylistsPanel.namePlaceholder}
+            className="w-full bg-studio-surface border border-studio-border rounded px-2 py-1.5 text-sm text-studio-text mb-2"
             onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
             autoFocus
           />
@@ -109,21 +111,21 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
             type="text"
             value={newDesc}
             onChange={(e) => setNewDesc(e.target.value)}
-            placeholder="Description (optional)"
-            className="w-full bg-studio-surface border border-studio-border rounded px-2 py-1.5 text-sm text-white mb-2"
+            placeholder={dict.savedPlaylistsPanel.descPlaceholder}
+            className="w-full bg-studio-surface border border-studio-border rounded px-2 py-1.5 text-sm text-studio-text mb-2"
           />
           <div className="flex gap-2">
             <button
               onClick={handleCreate}
               className="text-xs px-3 py-1.5 rounded bg-studio-accent text-white hover:bg-studio-accent/80 transition-colors"
             >
-              Create
+              {dict.savedPlaylistsPanel.create}
             </button>
             <button
               onClick={() => setShowCreate(false)}
-              className="text-xs px-3 py-1.5 rounded bg-studio-surface-2 text-studio-text-dim hover:text-white transition-colors"
+              className="text-xs px-3 py-1.5 rounded bg-studio-surface-2 text-studio-text-dim hover:text-studio-text transition-colors"
             >
-              Cancel
+              {dict.savedPlaylistsPanel.cancel}
             </button>
           </div>
         </div>
@@ -133,13 +135,13 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
       <div className="flex-1 overflow-y-auto">
         {loading && playlists.length === 0 ? (
           <div className="flex items-center justify-center h-full text-studio-text-dim text-sm">
-            Loading...
+            {dict.savedPlaylistsPanel.loading}
           </div>
         ) : playlists.length === 0 ? (
           <div className="flex items-center justify-center h-full text-studio-text-dim text-sm">
             <div className="text-center">
-              <p className="mb-1">No saved playlists</p>
-              <p className="text-xs">Save your current queue as a playlist</p>
+              <p className="mb-1">{dict.savedPlaylistsPanel.emptyTitle}</p>
+              <p className="text-xs">{dict.savedPlaylistsPanel.emptySubtitle}</p>
             </div>
           </div>
         ) : (
@@ -155,11 +157,11 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
                     {expandedId === pl.id ? '▼' : '▶'}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="text-sm text-white truncate font-medium">
+                    <div className="text-sm text-studio-text truncate font-medium">
                       {pl.is_favorite && '⭐ '}{pl.name}
                     </div>
                     <div className="text-xs text-studio-text-dim">
-                      {pl.track_count} tracks · {formatTime(pl.total_duration)}
+                      {dict.savedPlaylistsPanel.tracksCount.replace('{count}', String(pl.track_count))} · {formatTime(pl.total_duration)}
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
@@ -169,9 +171,9 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
                         onLoadToQueue(pl.id);
                       }}
                       className="text-xs px-2 py-1 rounded bg-studio-accent/20 text-studio-accent hover:bg-studio-accent/30 transition-colors"
-                      title="Replace queue with this playlist"
+                      title={dict.savedPlaylistsPanel.loadTitle}
                     >
-                      ▶ Load
+                      ▶ {dict.savedPlaylistsPanel.load}
                     </button>
                     <button
                       onClick={(e) => {
@@ -179,9 +181,9 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
                         onAppendToQueue(pl.id);
                       }}
                       className="text-xs px-2 py-1 rounded bg-studio-info/20 text-studio-info hover:bg-studio-info/30 transition-colors"
-                      title="Append to end of queue"
+                      title={dict.savedPlaylistsPanel.appendTitle}
                     >
-                      ➕ Append
+                      ➕ {dict.savedPlaylistsPanel.append}
                     </button>
                     <button
                       onClick={(e) => {
@@ -189,7 +191,7 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
                         handleDelete(pl.id, pl.name);
                       }}
                       className="text-xs px-2 py-1 rounded text-studio-text-dim hover:text-studio-danger hover:bg-studio-danger/10 transition-colors"
-                      title="Delete playlist"
+                      title={dict.savedPlaylistsPanel.deleteTitle}
                     >
                       🗑
                     </button>
@@ -200,7 +202,7 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
                 {expandedId === pl.id && (
                   <div className="bg-studio-surface-2/30">
                     {tracks[pl.id]?.length === 0 ? (
-                      <div className="px-8 py-3 text-xs text-studio-text-dim">Empty playlist</div>
+                      <div className="px-8 py-3 text-xs text-studio-text-dim">{dict.savedPlaylistsPanel.emptyPlaylist}</div>
                     ) : (
                       tracks[pl.id]?.map((track) => (
                         <div
@@ -213,7 +215,7 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
                         >
                           {/* File existence indicator */}
                           {track.file_exists === false && (
-                            <div className="shrink-0 text-red-500" title="File missing on disk">
+                            <div className="shrink-0 text-red-500" title={dict.savedPlaylistsPanel.missingFile}>
                               ⚠️
                             </div>
                           )}
@@ -231,7 +233,7 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
                           <button
                             onClick={() => handleRemoveTrack(pl.id, track.id)}
                             className="text-studio-text-dim hover:text-studio-danger opacity-0 group-hover:opacity-100 transition-all text-xs"
-                            title="Remove from playlist"
+                            title={dict.common.delete}
                           >
                             ✕
                           </button>

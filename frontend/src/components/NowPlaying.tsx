@@ -9,6 +9,9 @@ import { MicrophoneButton } from './MicrophoneButton';
 import { VuMeterDisplay } from './VuMeterDisplay';
 import { VuMeterPopover } from './VuMeterPopover';
 import type { WsMessage } from '@/lib/types';
+import { useI18n } from '@/lib/I18nContext';
+import { useAuth } from '@/lib/AuthContext';
+import { useRadioTickStatus } from '@/lib/RadioStore';
 
 interface Props {
   status: TrackStatus;
@@ -34,7 +37,12 @@ function formatRemaining(duration: number, position: number): string {
   return `-${formatTime(remaining)}`;
 }
 
-export function NowPlaying({ status, onSeek, onPlay, onPause, onStop, onNext, onPrev, onResumeAudio, send }: Props) {
+export function NowPlaying({ status: propStatus, onSeek, onPlay, onPause, onStop, onNext, onPrev, onResumeAudio, send }: Props) {
+  const tickStatus = useRadioTickStatus();
+  const status = tickStatus.timestamp > 0 ? tickStatus : propStatus;
+  const { dict } = useI18n();
+  const { hasPermission, authenticated } = useAuth();
+  const canControlPlayback = !authenticated || hasPermission('playback_control');
   const [hoverPosition, setHoverPosition] = useState<number | null>(null);
   const [isSeeking, setIsSeeking] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -58,9 +66,9 @@ export function NowPlaying({ status, onSeek, onPlay, onPause, onStop, onNext, on
     if (status.queue && status.queue.length > 0 && status.current_index >= 0 && status.current_index < status.queue.length) {
       filename = status.queue[status.current_index].filename;
     } else if (status.track_name) {
-      filename = status.queue?.[0]?.filename || null; 
+      filename = status.queue?.[0]?.filename || null;
     }
-    
+
     if (filename && filename !== currentFilename) {
       setCurrentFilename(filename);
       const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -181,13 +189,13 @@ export function NowPlaying({ status, onSeek, onPlay, onPause, onStop, onNext, on
   const hoverTime = hoverPosition !== null ? hoverPosition : (isDragging && dragPosition !== null ? dragPosition : null);
   const hoverPct = hoverTime !== null ? (hoverTime / status.duration) * 100 : 0;
 
-  // Transport action wrapper
+  // Transport action wrapper (snappy 150ms studio lockout)
   const wrapAction = (action: () => void) => {
     return () => {
       if (isProcessing) return;
       setIsProcessing(true);
       action();
-      setTimeout(() => setIsProcessing(false), 800);
+      setTimeout(() => setIsProcessing(false), 150);
     };
   };
 
@@ -196,73 +204,107 @@ export function NowPlaying({ status, onSeek, onPlay, onPause, onStop, onNext, on
     onPlay();
   };
 
+  const currentItem = status.queue?.[status.current_index];
+  const introSec = currentItem?.intro_ms && currentItem.intro_ms > 0 ? currentItem.intro_ms / 1000 : 0;
+  const introRemaining = status.is_playing && introSec > 0 && status.position < introSec
+    ? Math.max(0, introSec - status.position)
+    : 0;
+
+  const remainingSec = Math.max(0, (status.duration || 0) - (status.position || 0));
+  const endEtaStr = status.is_playing && remainingSec > 0
+    ? new Date(Date.now() + remainingSec * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+    : null;
+
   return (
-    <div className="bg-[#11141B] border border-studio-border rounded-xl shadow-lg flex flex-col relative">
-      <div className="bg-[#1A1D24] border-b border-studio-border px-4 py-2 flex items-center justify-between rounded-t-xl">
+    <div data-tour="now-playing" data-testid="now-playing-deck" className="bg-studio-deck-bg border border-studio-border rounded-xl shadow-lg flex flex-col relative">
+      <div className="bg-studio-deck-header border-b border-studio-border px-4 py-2 flex items-center justify-between gap-3 rounded-t-xl flex-wrap">
         <div className="flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-studio-danger animate-pulse" />
-          <span className="text-xs font-bold text-studio-text tracking-widest">ON AIR DECK</span>
+          <div className={`w-2 h-2 rounded-full ${status.is_playing ? 'bg-studio-danger animate-pulse' : 'bg-studio-text-dim/40'}`} />
+          <span className="text-xs font-bold text-studio-text tracking-widest">{dict.nowPlaying.onAirDeck}</span>
+          {introRemaining > 0 && (
+            <span data-testid="intro-countdown-pill" className="ml-2 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-400 text-[11px] font-mono font-bold animate-pulse">
+              INTRO {formatTime(introRemaining)}
+            </span>
+          )}
         </div>
-        
+
+        {status.next_track && (
+          <div data-testid="next-track-banner" className="text-xs text-studio-text-dim truncate max-w-md flex items-center gap-1.5">
+            <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-studio-surface-2 text-studio-accent font-semibold">NEXT</span>
+            <span className="truncate text-studio-text font-medium">{status.next_track}</span>
+          </div>
+        )}
+
         {status.relay_mode !== 'NONE' && (
           <div className="flex items-center gap-2">
             {status.relay_status === 'ACTIVE' && (
-              <motion.div 
+              <motion.div
                 initial={{ opacity: 0 }} animate={{ opacity: 1 }}
                 className="bg-emerald-500/20 border border-emerald-500/50 px-2 py-0.5 rounded text-[10px] font-bold text-emerald-400 flex items-center gap-1.5"
               >
                 <motion.div animate={{ opacity: [1, 0.5, 1] }} transition={{ repeat: Infinity, duration: 1.5 }} className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                NETWORK RELAY: EN VIVO
+                {dict.nowPlaying.networkRelayLive}
               </motion.div>
             )}
             {status.relay_status === 'RECONNECTING' && status.engine_state !== 'GLOBAL_FALLBACK' && (
-              <motion.div 
+              <motion.div
                 initial={{ opacity: 0 }} animate={{ opacity: 1 }}
                 className="bg-yellow-500/20 border border-yellow-500/50 px-2 py-0.5 rounded text-[10px] font-bold text-yellow-400 flex items-center gap-1.5"
               >
                 <div className="w-3 h-3 border-2 border-yellow-400 border-t-transparent rounded-full animate-spin" />
-                CONECTANDO...
+                {dict.nowPlaying.connecting}
               </motion.div>
             )}
           </div>
         )}
       </div>
-      
+
       <div className="p-4 flex-1 flex flex-col justify-between gap-3">
         {/* Track info + time */}
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0 flex-1">
-            <h2 className="text-2xl font-black text-white truncate drop-shadow-md">
-              {status.track_name || 'NO MEDIA LOADED'}
+            <h2 className="text-2xl font-black text-studio-text truncate drop-shadow-sm">
+              {status.track_name || dict.nowPlaying.noMediaLoaded}
             </h2>
             {status.artist && (
               <p className="text-sm font-medium text-studio-accent truncate mt-0.5">{status.artist}</p>
             )}
           </div>
 
-          <div className="flex items-center gap-5 shrink-0 bg-[#0B0D11] px-6 py-3 rounded-lg border border-[#2D323E] shadow-inner relative">
+          <div className="flex items-center gap-5 shrink-0 bg-studio-waveform-bg px-6 py-3 rounded-lg border border-studio-border shadow-inner relative">
             <div className="text-right">
               <div className="text-4xl font-mono font-bold text-studio-accent drop-shadow-[0_0_12px_rgba(6,182,212,0.6)] tracking-tight">
                 {formatTime(status.position)}
               </div>
-              <div className="text-sm text-studio-text-dim font-mono mt-0.5 text-right font-medium">
-                {formatRemaining(status.duration, status.position)}
+              <div className="text-sm text-studio-text-dim font-mono mt-0.5 text-right font-medium flex items-center justify-end gap-2">
+                {endEtaStr && (
+                  <span data-testid="track-end-eta" className="text-[11px] text-studio-text-dim/80">
+                    → {endEtaStr}
+                  </span>
+                )}
+                <span>{formatRemaining(status.duration, status.position)}</span>
               </div>
             </div>
-            
+
             {/* VU Meter Container */}
-            <div 
+            <div
               className="flex flex-col items-center gap-1 cursor-pointer hover:opacity-80 transition-opacity relative group"
               onClick={() => setIsVuPopoverOpen(true)}
             >
-              <div className="transform scale-150 origin-center ml-2 mr-2">
-                <VuMeterDisplay vuLevel={status.vu_level} />
+              <div className="px-1">
+                <VuMeterDisplay
+                  vuLevel={status.vu_level}
+                  vuLeft={status.vu_left}
+                  vuRight={status.vu_right}
+                  clipDetected={status.clip_detected}
+                  momentaryLufs={status.momentary_lufs}
+                />
               </div>
               <div className="flex items-center gap-1 mt-2.5">
-                <span className="text-[10px] font-mono text-studio-text-dim tracking-wider group-hover:text-studio-accent transition-colors uppercase">VU Meter</span>
+                <span className="text-[10px] font-mono text-studio-text-dim tracking-wider group-hover:text-studio-accent transition-colors uppercase">{dict.nowPlaying.vuMeter}</span>
               </div>
             </div>
-            
+
             {/* Popover */}
             <VuMeterPopover isOpen={isVuPopoverOpen} onClose={() => setIsVuPopoverOpen(false)} />
           </div>
@@ -270,8 +312,8 @@ export function NowPlaying({ status, onSeek, onPlay, onPause, onStop, onNext, on
 
         {/* Fallback Emergency Warning */}
         {status.engine_state === 'GLOBAL_FALLBACK' && status.relay_status === 'RECONNECTING' && (
-          <motion.div 
-            initial={{ opacity: 0, y: -10 }} 
+          <motion.div
+            initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
             className="bg-orange-500/20 border border-orange-500/50 rounded-lg p-3 flex items-center justify-between"
           >
@@ -279,7 +321,7 @@ export function NowPlaying({ status, onSeek, onPlay, onPause, onStop, onNext, on
               <motion.div animate={{ scale: [1, 1.2, 1] }} transition={{ repeat: Infinity, duration: 1 }}>
                 <span className="text-xl">⚠️</span>
               </motion.div>
-              <span>Alerta: Señal externa perdida. Auto-DJ local de emergencia activo. Intentando reconectar...</span>
+              <span>{dict.nowPlaying.fallbackWarning}</span>
             </div>
             {/* Snippet para Forzar Reconexión manual */}
             {/* 
@@ -295,13 +337,13 @@ export function NowPlaying({ status, onSeek, onPlay, onPause, onStop, onNext, on
 
         {/* Failed Toast Warning (Internal Banner) */}
         {status.relay_status === 'FAILED' && status.relay_mode === 'EVENT' && (
-          <motion.div 
-            initial={{ opacity: 0, scale: 0.95 }} 
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
             className="bg-red-500/20 border border-red-500/50 rounded-lg p-3 flex items-center justify-between mb-2"
           >
             <div className="text-red-400 text-sm font-medium">
-              ❌ Evento programado abortado tras 2 intentos fallidos. Retomando programación regular.
+              ❌ {dict.nowPlaying.eventAbortedWarning}
             </div>
           </motion.div>
         )}
@@ -325,10 +367,10 @@ export function NowPlaying({ status, onSeek, onPlay, onPause, onStop, onNext, on
             </div>
           )}
 
-          <div className="relative h-14 bg-studio-surface-2 rounded-md overflow-hidden shadow-inner border border-black/50">
+          <div className="relative h-14 bg-studio-surface-2 rounded-md overflow-hidden shadow-inner border border-studio-border">
             {/* Background */}
-            <div className="absolute inset-0 bg-[#0B0D11]/80" />
-            
+            <div className="absolute inset-0 bg-studio-waveform-bg/80" />
+
             {/* Waveform peaks */}
             <WaveformDisplay peaks={peaks} progressPct={displayProgress} />
           </div>
@@ -404,12 +446,12 @@ export function NowPlaying({ status, onSeek, onPlay, onPause, onStop, onNext, on
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.9 }}
               onClick={wrapAction(onStop)}
-              disabled={isProcessing}
-              className={`w-9 h-9 flex items-center justify-center rounded-full bg-[#1A1D24] border border-[#2D323E]
-                         text-studio-danger shadow-[0_4px_10px_rgba(0,0,0,0.3)]
+              disabled={!canControlPlayback || isProcessing}
+              className={`w-9 h-9 flex items-center justify-center rounded-full bg-studio-deck-header border border-studio-border
+                         text-studio-danger shadow-sm
                          hover:bg-studio-danger/10 hover:border-studio-danger/50 hover:shadow-[0_0_15px_rgba(239,68,68,0.4)]
-                         transition-colors ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
-              title="Stop (Fade Out 2s)"
+                         transition-colors ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
+              title={dict.nowPlaying.stopTitle}
             >
               <Square className="w-4 h-4 fill-current" />
             </motion.button>
@@ -419,12 +461,12 @@ export function NowPlaying({ status, onSeek, onPlay, onPause, onStop, onNext, on
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.9 }}
               onClick={wrapAction(onPrev)}
-              disabled={isProcessing}
-              className={`w-9 h-9 flex items-center justify-center rounded-full bg-[#1A1D24] border border-[#2D323E]
-                         text-studio-text-dim shadow-[0_4px_10px_rgba(0,0,0,0.3)]
-                         hover:text-white hover:border-studio-text-dim/50
-                         transition-colors ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
-              title="Previous Track"
+              disabled={!canControlPlayback || isProcessing}
+              className={`w-9 h-9 flex items-center justify-center rounded-full bg-studio-deck-header border border-studio-border
+                         text-studio-text-dim shadow-sm
+                         hover:text-studio-text hover:border-studio-text-dim/50
+                         transition-colors ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
+              title={dict.nowPlaying.prevTitle}
             >
               <SkipBack className="w-4 h-4 fill-current" />
             </motion.button>
@@ -433,14 +475,13 @@ export function NowPlaying({ status, onSeek, onPlay, onPause, onStop, onNext, on
             <motion.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}>
               <button
                 onClick={wrapAction(status.is_playing ? onPause : handlePlay)}
-                disabled={isProcessing}
-                className={`relative w-12 h-12 flex items-center justify-center rounded-full shadow-[0_8px_20px_rgba(0,0,0,0.4)]
-                            transition-all duration-300 ${
-                  status.is_playing
-                    ? 'bg-gradient-to-br from-studio-warning/20 to-[#1A1D24] text-studio-warning border-2 border-studio-warning shadow-[0_0_25px_rgba(245,158,11,0.5)]'
-                    : 'bg-gradient-to-br from-studio-accent/20 to-[#1A1D24] text-studio-accent border-2 border-studio-accent shadow-[0_0_25px_rgba(6,182,212,0.5)]'
-                } ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
-                title={status.is_playing ? 'Pause' : 'Play'}
+                disabled={!canControlPlayback || isProcessing}
+                className={`relative w-12 h-12 flex items-center justify-center rounded-full shadow-md
+                            transition-all duration-300 ${status.is_playing
+                    ? 'bg-gradient-to-br from-studio-warning/20 to-studio-deck-header text-studio-warning border-2 border-studio-warning shadow-[0_0_25px_rgba(245,158,11,0.5)]'
+                    : 'bg-gradient-to-br from-studio-accent/20 to-studio-deck-header text-studio-accent border-2 border-studio-accent shadow-[0_0_25px_rgba(6,182,212,0.5)]'
+                  } ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
+                title={status.is_playing ? dict.nowPlaying.pauseTitle : dict.nowPlaying.playTitle}
               >
                 {status.is_playing ? (
                   <Pause className="w-5 h-5 fill-current" />
@@ -455,12 +496,12 @@ export function NowPlaying({ status, onSeek, onPlay, onPause, onStop, onNext, on
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.9 }}
               onClick={wrapAction(onNext)}
-              disabled={isProcessing}
-              className={`w-9 h-9 flex items-center justify-center rounded-full bg-[#1A1D24] border border-[#2D323E]
-                         text-studio-accent shadow-[0_4px_10px_rgba(0,0,0,0.3)]
+              disabled={!canControlPlayback || isProcessing}
+              className={`w-9 h-9 flex items-center justify-center rounded-full bg-studio-deck-header border border-studio-border
+                         text-studio-accent shadow-sm
                          hover:bg-studio-accent/10 hover:border-studio-accent/50 hover:shadow-[0_0_15px_rgba(6,182,212,0.4)]
-                         transition-colors ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
-              title="Next (Fade out & Crossfade)"
+                         transition-colors ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
+              title={dict.nowPlaying.nextTitle}
             >
               <SkipForward className="w-4 h-4 fill-current" />
             </motion.button>

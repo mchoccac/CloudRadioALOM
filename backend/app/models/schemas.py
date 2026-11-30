@@ -31,6 +31,9 @@ class QueueItem(BaseModel):
     vt_filename: Optional[str] = None
     vt_intro_overlap: float = 0.0
     vt_outro_overlap: float = 0.0
+    file_type: str = "Music"
+    color_hex: str = "#FFFFFF"
+    intro_ms: int = 0
 
     class Config:
         from_attributes = True
@@ -58,6 +61,11 @@ class TrackStatus(BaseModel):
     relay_status: str = "INACTIVE"
     broadcast_enabled: bool = False
     vu_level: float = -60.0
+    vu_left: float = -60.0
+    vu_right: float = -60.0
+    clip_detected: bool = False
+    momentary_lufs: float = -60.0
+    active_carts: List[str] = []
     queue_position: int = 0
     queue_length: int = 0
     current_index: int = -1
@@ -354,10 +362,15 @@ class SchedulerEventBase(BaseModel):
     # Campos legacy (mantenidos para compatibilidad)
     dtmf_enabled: bool = False
     dtmf_only: bool = False
+    sort_order: int = 0
 
 
 class SchedulerEventCreate(SchedulerEventBase):
     pass
+
+
+class SchedulerReorderRequest(BaseModel):
+    event_ids: List[str]
 
 
 class SchedulerEventUpdate(BaseModel):
@@ -414,6 +427,9 @@ class QueueItemBase(BaseModel):
     vt_filename: Optional[str] = None
     vt_intro_overlap: float = 0.0
     vt_outro_overlap: float = 0.0
+    file_type: str = "Music"
+    color_hex: str = "#FFFFFF"
+    intro_ms: int = 0
 
 
 class QueueItemCreate(QueueItemBase):
@@ -439,6 +455,9 @@ class PlaylistTrackBase(BaseModel):
     vt_filename: Optional[str] = None
     vt_intro_overlap: float = 0.0
     vt_outro_overlap: float = 0.0
+    file_type: str = "Music"
+    color_hex: str = "#FFFFFF"
+    intro_ms: int = 0
 
 
 class PlaylistTrackResponse(PlaylistTrackBase):

@@ -7,7 +7,7 @@ from typing import List, Optional, Dict, Any
 from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import MusicTrack, PlaybackLog, FormatClock
+from app.models.models import MusicTrack, PlaybackLog, FormatClock, FileType
 from app.redis_client import get_redis
 
 logger = logging.getLogger(__name__)
@@ -65,7 +65,7 @@ class PlaylistGeneratorPro:
         if redis:
             await redis.set("auto_dj_clock_index", str(self.clock_index))
 
-    async def _resolve_active_clock(self, session: AsyncSession) -> List[str]:
+    async def _resolve_active_clock(self, session: AsyncSession) -> tuple[List[str], bool]:
         """Use hourly FormatClock if defined and enabled for the current hour."""
         current_hour = datetime.now().hour
         res = await session.execute(
@@ -78,10 +78,35 @@ class PlaylistGeneratorPro:
             try:
                 slots = json.loads(hourly_clock.slots_json)
                 if isinstance(slots, list) and slots:
-                    return [str(s) for s in slots]
+                    return [str(s) for s in slots], bool(hourly_clock.backtiming_enabled)
             except json.JSONDecodeError:
                 pass
-        return self.clock or ["A"]
+        return self.clock or ["A"], False
+
+    @staticmethod
+    def _is_daypart_allowed(track: MusicTrack, now: datetime) -> bool:
+        """Check 24x7 dayparting grid if enabled on track."""
+        if not getattr(track, "dayparting_enabled", False):
+            return True
+        raw = getattr(track, "dayparting_hours", "") or ""
+        if not raw:
+            return True
+        try:
+            grid = json.loads(raw) if raw.strip().startswith("[") else None
+            if isinstance(grid, list):
+                if len(grid) == 24:
+                    return bool(grid[now.hour])
+                if len(grid) == 168:
+                    idx = ((now.weekday() + 1) % 7) * 24 + now.hour
+                    return bool(grid[idx])
+        except Exception:
+            pass
+        if len(raw) == 24:
+            return raw[now.hour] == "1"
+        if len(raw) == 168:
+            idx = ((now.weekday() + 1) % 7) * 24 + now.hour
+            return raw[idx] == "1"
+        return True
 
     async def _get_recent_history(self, session: AsyncSession, now: datetime) -> Dict[str, Any]:
         """Query PlaybackLog within the maximum separation window."""
@@ -171,26 +196,29 @@ class PlaylistGeneratorPro:
         return eligible
 
     async def get_next_track(self, session: AsyncSession) -> Optional[MusicTrack]:
-        """Select the next track obeying Format Clock, separation rules, and weights."""
+        """Select the next track obeying Format Clock, FileType, dayparting, queue lookahead, and backtiming."""
         await self.get_settings()
-        active_clock = await self._resolve_active_clock(session)
+        active_clock, backtiming = await self._resolve_active_clock(session)
         target_category = active_clock[self.clock_index % len(active_clock)]
         now = datetime.utcnow()
 
         date_filter = and_date_valid(now)
+        music_ft_filter = or_(MusicTrack.file_type_id.is_(None), FileType.treat_as_music == True)
         query = (
             select(MusicTrack)
-            .where(MusicTrack.category == target_category, MusicTrack.disabled == False, *date_filter)
+            .outerjoin(FileType, MusicTrack.file_type_id == FileType.id)
+            .where(MusicTrack.category == target_category, MusicTrack.disabled == False, music_ft_filter, *date_filter)
             .order_by(MusicTrack.last_played.asc().nullsfirst())
             .limit(50)
         )
         candidates = (await session.execute(query)).scalars().all()
 
         if not candidates:
-            logger.warning(f"Auto-DJ: No tracks in category {target_category}, falling back to any category.")
+            logger.warning(f"Auto-DJ: No tracks in category {target_category}, falling back to any music category.")
             query_fb = (
                 select(MusicTrack)
-                .where(MusicTrack.disabled == False, *date_filter)
+                .outerjoin(FileType, MusicTrack.file_type_id == FileType.id)
+                .where(MusicTrack.disabled == False, music_ft_filter, *date_filter)
                 .order_by(MusicTrack.last_played.asc().nullsfirst())
                 .limit(50)
             )
@@ -200,7 +228,26 @@ class PlaylistGeneratorPro:
             logger.error("Auto-DJ: Library is empty or all tracks disabled!")
             return None
 
+        # Enforce 24x7 dayparting grid (fallback to unfiltered if all blocked)
+        daypart_candidates = [t for t in candidates if self._is_daypart_allowed(t, now)]
+        if daypart_candidates:
+            candidates = daypart_candidates
+
         history = await self._get_recent_history(session, now)
+
+        # Lookahead: also block artists/titles already sitting in radio_queue
+        redis = get_redis()
+        if redis:
+            try:
+                queued_raw = await redis.lrange("radio_queue", 0, -1)
+                for raw_item in queued_raw:
+                    qd = json.loads(raw_item)
+                    if qd.get("artist"):
+                        history["artists"].add(qd["artist"].strip().lower())
+                    if qd.get("title"):
+                        history["titles"].add(qd["title"].strip().lower())
+            except Exception:
+                pass
 
         # Progressive relaxation: strict -> relax genre/BPM -> relax artist/title
         pool = self._filter_candidates(candidates, history, enforce_artist_title=True, enforce_genre_bpm=True)
@@ -208,6 +255,12 @@ class PlaylistGeneratorPro:
             pool = self._filter_candidates(candidates, history, enforce_artist_title=True, enforce_genre_bpm=False)
         if not pool:
             pool = list(candidates)
+
+        # Backtiming: if near top of hour (< 600s), prefer tracks fitting remaining seconds
+        if backtiming:
+            sec_to_hour = (60 - now.minute) * 60 - now.second
+            if 20 <= sec_to_hour <= 600:
+                pool = sorted(pool, key=lambda t: abs((t.duration or 180.0) - sec_to_hour))
 
         # Weighted selection among coldest eligible candidates (top 15)
         cold_pool = pool[:15]

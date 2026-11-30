@@ -18,6 +18,7 @@ import {
   todayISO,
   daysAgoISO,
 } from '@/lib/useReports';
+import { useI18n } from '@/lib/I18nContext';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -129,11 +130,11 @@ async function downloadRoyaltyExport(
 
 // ─── Component ──────────────────────────────────────────────────
 
-const PRESET_RANGES = [
-  { label: 'Today', getValue: () => ({ start: todayISO(), end: todayISO() }) },
-  { label: 'Last 7 days', getValue: () => ({ start: daysAgoISO(7), end: todayISO() }) },
-  { label: 'Last 30 days', getValue: () => ({ start: daysAgoISO(30), end: todayISO() }) },
-  { label: 'This month', getValue: () => {
+const PRESET_RANGES: { labelKey: 'presetToday' | 'preset7Days' | 'preset30Days' | 'presetThisMonth'; getValue: () => { start: string; end: string } }[] = [
+  { labelKey: 'presetToday', getValue: () => ({ start: todayISO(), end: todayISO() }) },
+  { labelKey: 'preset7Days', getValue: () => ({ start: daysAgoISO(7), end: todayISO() }) },
+  { labelKey: 'preset30Days', getValue: () => ({ start: daysAgoISO(30), end: todayISO() }) },
+  { labelKey: 'presetThisMonth', getValue: () => {
     const now = new Date();
     const start = new Date(now.getFullYear(), now.getMonth(), 1);
     return { start: start.toISOString().split('T')[0], end: todayISO() };
@@ -141,6 +142,7 @@ const PRESET_RANGES = [
 ];
 
 export default function RoyaltyReportsPanel() {
+  const { dict, t } = useI18n();
   const [startDate, setStartDate] = useState(daysAgoISO(7));
   const [endDate, setEndDate] = useState(todayISO());
   const [artistFilter, setArtistFilter] = useState('');
@@ -232,21 +234,20 @@ export default function RoyaltyReportsPanel() {
 
   return (
     <div className="p-4 space-y-6">
-      <h2 className="text-xl font-bold text-white">🎵 Royalty Reports</h2>
-      <p className="text-sm text-gray-400">
-        Playback history of music tracks for reporting to BMI, ASCAP, SGAE, and SoundExchange.
-        Only <strong>Music</strong> tracks are included (excludes Jingles, Commercials, Beds, etc.).
+      <h2 className="text-xl font-bold text-studio-text">{dict.settingsReports.royaltyTitle}</h2>
+      <p className="text-sm text-studio-text-dim">
+        {dict.settingsReports.royaltyDesc}
       </p>
 
       {/* Preset date ranges */}
       <div className="flex flex-wrap gap-2">
         {PRESET_RANGES.map((preset) => (
           <button
-            key={preset.label}
+            key={preset.labelKey}
             onClick={() => handlePreset(preset)}
-            className="px-3 py-1.5 text-sm bg-gray-700 hover:bg-gray-600 text-gray-200 rounded transition-colors"
+            className="px-3 py-1.5 text-sm bg-studio-surface-2 hover:bg-studio-border text-studio-text rounded transition-colors"
           >
-            {preset.label}
+            {dict.settingsReports[preset.labelKey]}
           </button>
         ))}
       </div>
@@ -254,82 +255,82 @@ export default function RoyaltyReportsPanel() {
       {/* Filters */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <div>
-          <label className="block text-sm text-gray-400 mb-1">Start date</label>
+          <label className="block text-sm text-studio-text-dim mb-1">{dict.settingsReports.startDate}</label>
           <input
             type="date"
             value={startDate}
             onChange={(e) => setStartDate(e.target.value)}
-            className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded text-white text-sm focus:border-blue-500 focus:outline-none"
+            className="w-full px-3 py-2 bg-studio-surface-2 border border-studio-border rounded text-studio-text text-sm focus:border-studio-accent focus:outline-none"
           />
         </div>
 
         <div>
-          <label className="block text-sm text-gray-400 mb-1">End date</label>
+          <label className="block text-sm text-studio-text-dim mb-1">{dict.settingsReports.endDate}</label>
           <input
             type="date"
             value={endDate}
             onChange={(e) => setEndDate(e.target.value)}
-            className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded text-white text-sm focus:border-blue-500 focus:outline-none"
+            className="w-full px-3 py-2 bg-studio-surface-2 border border-studio-border rounded text-studio-text text-sm focus:border-studio-accent focus:outline-none"
           />
         </div>
 
         <div>
-          <label className="block text-sm text-gray-400 mb-1">Artist (filter)</label>
+          <label className="block text-sm text-studio-text-dim mb-1">{dict.settingsReports.artistFilter}</label>
           <input
             type="text"
             value={artistFilter}
             onChange={(e) => setArtistFilter(e.target.value)}
             placeholder="e.g.: The Beatles"
-            className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded text-white text-sm focus:border-blue-500 focus:outline-none"
+            className="w-full px-3 py-2 bg-studio-surface-2 border border-studio-border rounded text-studio-text text-sm focus:border-studio-accent focus:outline-none"
           />
         </div>
 
         <div>
-          <label className="block text-sm text-gray-400 mb-1">ISRC (filter)</label>
+          <label className="block text-sm text-studio-text-dim mb-1">{dict.settingsReports.isrcFilter}</label>
           <input
             type="text"
             value={isrcFilter}
             onChange={(e) => setIsrcFilter(e.target.value)}
             placeholder="e.g.: USUMV0800001"
-            className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded text-white text-sm focus:border-blue-500 focus:outline-none"
+            className="w-full px-3 py-2 bg-studio-surface-2 border border-studio-border rounded text-studio-text text-sm focus:border-studio-accent focus:outline-none"
           />
         </div>
       </div>
 
       {/* Export buttons */}
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-sm text-gray-400">Export:</span>
+        <span className="text-sm text-studio-text-dim">{dict.settingsReports.exportLabel}</span>
         <button
           onClick={() => handleExport('csv')}
           disabled={exportingCsv}
-          className="px-5 py-2 bg-green-700 hover:bg-green-600 disabled:bg-gray-600 text-white rounded font-medium transition-colors text-sm"
+          className="px-5 py-2 bg-green-700 hover:bg-green-600 disabled:bg-studio-surface-2 disabled:text-studio-text-dim text-white rounded font-medium transition-colors text-sm"
         >
-          {exportingCsv ? 'Exporting...' : '📥 Download CSV'}
+          {exportingCsv ? dict.settingsReports.exporting : dict.settingsReports.downloadCsv}
         </button>
         <button
           onClick={() => handleExport('xml')}
           disabled={exportingXml}
-          className="px-5 py-2 bg-blue-700 hover:bg-blue-600 disabled:bg-gray-600 text-white rounded font-medium transition-colors text-sm"
+          className="px-5 py-2 bg-blue-700 hover:bg-blue-600 disabled:bg-studio-surface-2 disabled:text-studio-text-dim text-white rounded font-medium transition-colors text-sm"
         >
-          {exportingXml ? 'Exporting...' : '📥 Download XML'}
+          {exportingXml ? dict.settingsReports.exporting : dict.settingsReports.downloadXml}
         </button>
       </div>
 
       {/* Error message */}
       {error && (
-        <div className="p-3 bg-red-900/50 border border-red-700 rounded text-red-300 text-sm">
+        <div className="p-3 bg-red-500/15 border border-red-500/30 rounded text-red-700 dark:text-red-300 text-sm">
           {error}
         </div>
       )}
 
       {/* Preview table */}
-      <div className="bg-gray-800/50 rounded-lg border border-gray-700 overflow-hidden">
-        <div className="p-3 border-b border-gray-700 flex items-center justify-between">
-          <h3 className="text-lg font-semibold text-white">
-            📋 Preview
+      <div className="bg-studio-surface-2/40 rounded-lg border border-studio-border overflow-hidden">
+        <div className="p-3 border-b border-studio-border flex items-center justify-between">
+          <h3 className="text-lg font-semibold text-studio-text">
+            {dict.settingsReports.previewTitle}
             {data && (
-              <span className="text-sm font-normal text-gray-400 ml-2">
-                ({data.total} records)
+              <span className="text-sm font-normal text-studio-text-dim ml-2">
+                {t(dict.settingsReports.recordsCount, { count: data.total })}
               </span>
             )}
           </h3>
@@ -340,17 +341,17 @@ export default function RoyaltyReportsPanel() {
               <button
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 disabled={page <= 1}
-                className="px-2 py-1 bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed rounded text-gray-300"
+                className="px-2 py-1 bg-studio-surface-2 hover:bg-studio-border disabled:opacity-50 disabled:cursor-not-allowed rounded text-studio-text"
               >
                 ◀
               </button>
-              <span className="text-gray-400">
-                Page {data.page} of {data.total_pages}
+              <span className="text-studio-text-dim">
+                {t(dict.settingsReports.pageOf, { page: data.page, total: data.total_pages })}
               </span>
               <button
                 onClick={() => setPage((p) => Math.min(data.total_pages, p + 1))}
                 disabled={page >= data.total_pages}
-                className="px-2 py-1 bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed rounded text-gray-300"
+                className="px-2 py-1 bg-studio-surface-2 hover:bg-studio-border disabled:opacity-50 disabled:cursor-not-allowed rounded text-studio-text"
               >
                 ▶
               </button>
@@ -359,52 +360,52 @@ export default function RoyaltyReportsPanel() {
         </div>
 
         {loading ? (
-          <div className="p-8 text-center text-gray-400 animate-pulse">
-            Loading royalty records...
+          <div className="p-8 text-center text-studio-text-dim animate-pulse">
+            {dict.settingsReports.loadingRoyalties}
           </div>
         ) : data && data.items.length > 0 ? (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="bg-gray-800 text-gray-400 uppercase text-xs">
-                  <th className="px-3 py-2 text-left">Date/Time</th>
-                  <th className="px-3 py-2 text-left">Artist</th>
-                  <th className="px-3 py-2 text-left">Title</th>
-                  <th className="px-3 py-2 text-left">Album</th>
-                  <th className="px-3 py-2 text-left">ISRC</th>
-                  <th className="px-3 py-2 text-left">Composer</th>
-                  <th className="px-3 py-2 text-right">Duration</th>
-                  <th className="px-3 py-2 text-right">Played</th>
+                <tr className="bg-studio-surface-2 text-studio-text-dim uppercase text-xs">
+                  <th className="px-3 py-2 text-left">{dict.settingsReports.colDateTime}</th>
+                  <th className="px-3 py-2 text-left">{dict.settingsReports.colArtist}</th>
+                  <th className="px-3 py-2 text-left">{dict.settingsReports.colTitle}</th>
+                  <th className="px-3 py-2 text-left">{dict.settingsReports.colAlbum}</th>
+                  <th className="px-3 py-2 text-left">{dict.settingsReports.colIsrc}</th>
+                  <th className="px-3 py-2 text-left">{dict.settingsReports.colComposer}</th>
+                  <th className="px-3 py-2 text-right">{dict.settingsReports.colDuration}</th>
+                  <th className="px-3 py-2 text-right">{dict.settingsReports.colPlayed}</th>
                 </tr>
               </thead>
               <tbody>
                 {data.items.map((item) => (
                   <tr
                     key={item.id}
-                    className="border-t border-gray-700/50 hover:bg-gray-700/30 transition-colors"
+                    className="border-t border-studio-border/50 hover:bg-studio-surface-2/60 transition-colors"
                   >
-                    <td className="px-3 py-2 text-gray-300 whitespace-nowrap">
+                    <td className="px-3 py-2 text-studio-text-dim whitespace-nowrap">
                       {formatDate(item.played_at)}
                     </td>
-                    <td className="px-3 py-2 text-white font-medium">
+                    <td className="px-3 py-2 text-studio-text font-medium">
                       {item.artist}
                     </td>
-                    <td className="px-3 py-2 text-gray-200">
+                    <td className="px-3 py-2 text-studio-text">
                       {item.title}
                     </td>
-                    <td className="px-3 py-2 text-gray-400">
+                    <td className="px-3 py-2 text-studio-text-dim">
                       {item.album || '—'}
                     </td>
-                    <td className="px-3 py-2 text-gray-400 font-mono text-xs">
+                    <td className="px-3 py-2 text-studio-text-dim font-mono text-xs">
                       {item.isrc || '—'}
                     </td>
-                    <td className="px-3 py-2 text-gray-400">
+                    <td className="px-3 py-2 text-studio-text-dim">
                       {item.composer || '—'}
                     </td>
-                    <td className="px-3 py-2 text-gray-300 text-right whitespace-nowrap">
+                    <td className="px-3 py-2 text-studio-text-dim text-right whitespace-nowrap">
                       {formatDuration(item.duration)}
                     </td>
-                    <td className="px-3 py-2 text-gray-300 text-right whitespace-nowrap">
+                    <td className="px-3 py-2 text-studio-text-dim text-right whitespace-nowrap">
                       {item.duration_played != null
                         ? formatDuration(item.duration_played)
                         : '—'}
@@ -415,31 +416,31 @@ export default function RoyaltyReportsPanel() {
             </table>
           </div>
         ) : (
-          <div className="p-8 text-center text-gray-500">
-            No royalty records found in the selected period.
+          <div className="p-8 text-center text-studio-text-dim">
+            {dict.settingsReports.noRoyaltyRecords}
           </div>
         )}
       </div>
 
       {/* Summary info */}
       {data && data.total > 0 && (
-        <div className="bg-gray-800/30 rounded-lg p-4 border border-gray-700/50">
+        <div className="bg-studio-surface-2/30 rounded-lg p-4 border border-studio-border/50">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
             <div>
-              <div className="text-2xl font-bold text-blue-400">{data.total}</div>
-              <div className="text-xs text-gray-400 mt-1">Total plays</div>
+              <div className="text-2xl font-bold text-blue-600 dark:text-blue-400">{data.total}</div>
+              <div className="text-xs text-studio-text-dim mt-1">{dict.settingsReports.totalPlays}</div>
             </div>
             <div>
-              <div className="text-2xl font-bold text-green-400">{data.page_size}</div>
-              <div className="text-xs text-gray-400 mt-1">Per page</div>
+              <div className="text-2xl font-bold text-emerald-600 dark:text-green-400">{data.page_size}</div>
+              <div className="text-xs text-studio-text-dim mt-1">{dict.settingsReports.perPage}</div>
             </div>
             <div>
-              <div className="text-2xl font-bold text-yellow-400">{data.total_pages}</div>
-              <div className="text-xs text-gray-400 mt-1">Pages</div>
+              <div className="text-2xl font-bold text-amber-600 dark:text-yellow-400">{data.total_pages}</div>
+              <div className="text-xs text-studio-text-dim mt-1">{dict.settingsReports.pagesLabel}</div>
             </div>
             <div>
-              <div className="text-2xl font-bold text-purple-400">{data.items.length}</div>
-              <div className="text-xs text-gray-400 mt-1">Showing</div>
+              <div className="text-2xl font-bold text-purple-600 dark:text-purple-400">{data.items.length}</div>
+              <div className="text-xs text-studio-text-dim mt-1">{dict.settingsReports.showingLabel}</div>
             </div>
           </div>
         </div>

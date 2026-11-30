@@ -162,25 +162,34 @@ class StreamArchiver:
         self._engine = engine
         self._running = True
 
-        # Create the audio callback (called from audio thread)
-        def _on_audio(pcm_data: bytes, is_cmd: bool):
-            """Called from audio thread for every PCM chunk."""
-            if is_cmd:
-                return  # Skip JSON commands
+        # Start the async worker and capture its event loop
+        loop = asyncio.get_running_loop()
+        self._loop = loop
+        self._worker_task = loop.create_task(self._worker_loop())
+
+        def _safe_put(pcm_data: bytes):
             if not self._running:
                 return
             try:
-                # Non-blocking put; drop if queue is full to avoid blocking audio
                 self._queue.put_nowait(pcm_data)
             except asyncio.QueueFull:
-                pass  # Drop chunk if worker is too slow
+                pass
+
+        # Create the audio callback (called from audio thread)
+        def _on_audio(pcm_data: bytes, is_cmd: bool):
+            """Called from audio thread for every PCM chunk."""
+            if is_cmd or not self._running:
+                return
+            if self._loop and self._loop.is_running():
+                try:
+                    self._loop.call_soon_threadsafe(_safe_put, pcm_data)
+                    return
+                except RuntimeError:
+                    pass
+            _safe_put(pcm_data)
 
         self._audio_callback = _on_audio
         engine.on_audio_data(_on_audio)
-
-        # Start the async worker
-        loop = asyncio.get_event_loop()
-        self._worker_task = loop.create_task(self._worker_loop())
 
         logger.info(f"StreamArchiver started → {settings.archive_dir}")
 
@@ -300,9 +309,24 @@ class StreamArchiver:
         self._ffmpeg_proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
+        self._stderr_lines: list[str] = []
+
+        async def _drain_stderr(proc):
+            try:
+                while proc.stderr:
+                    line = await proc.stderr.readline()
+                    if not line:
+                        break
+                    self._stderr_lines.append(line.decode("utf-8", errors="replace").rstrip())
+                    if len(self._stderr_lines) > 30:
+                        self._stderr_lines.pop(0)
+            except Exception:
+                pass
+
+        self._stderr_task = asyncio.create_task(_drain_stderr(self._ffmpeg_proc))
 
     async def _close_current_file(self):
         """Close the current FFmpeg subprocess, finalizing the file."""
@@ -322,12 +346,16 @@ class StreamArchiver:
                 self._ffmpeg_proc.kill()
                 await self._ffmpeg_proc.wait()
 
-            # Check stderr for any errors (log at debug level)
-            stderr = await self._ffmpeg_proc.stderr.read()
-            if stderr:
-                stderr_str = stderr.decode("utf-8", errors="replace")
-                # Only log last few lines to avoid noise
-                lines = stderr_str.strip().split("\n")
+            if getattr(self, "_stderr_task", None):
+                try:
+                    await asyncio.wait_for(self._stderr_task, timeout=1.0)
+                except Exception:
+                    self._stderr_task.cancel()
+                self._stderr_task = None
+
+            if getattr(self, "_stderr_lines", None):
+                for line in self._stderr_lines[-5:]:
+                    logger.debug(f"FFmpeg: {line}")
                 for line in lines[-3:]:
                     logger.debug(f"FFmpeg: {line}")
 

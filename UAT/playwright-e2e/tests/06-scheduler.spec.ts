@@ -36,6 +36,39 @@ test.describe('Scheduler Events', () => {
 
       await page.reload();
       await expect(page.getByText(eventName)).toBeAttached({ timeout: 10_000 });
+      await expect(page.getByTestId('scheduler-drag-handle').first()).toBeVisible({ timeout: 10_000 });
+
+      // Create a second recurring event and verify reorder persistence across reload
+      const secondName = `E2E_Event_2_${Date.now()}`;
+      const createRes2 = await request.post(`${E2E_CONFIG.apiUrl}/api/scheduler`, {
+        headers: authHeaders,
+        data: {
+          name: secondName,
+          action: 'say_time_temp',
+          filename: '',
+          hour: 23,
+          minute: 58,
+          second: 0,
+          days_of_week: '1111100',
+          enabled: true,
+        },
+      });
+      expect(createRes2.ok()).toBeTruthy();
+      const created2 = await createRes2.json();
+      try {
+        const reorderRes = await request.post(`${E2E_CONFIG.apiUrl}/api/scheduler/reorder`, {
+          headers: authHeaders,
+          data: { event_ids: [created2.id, created.id] },
+        });
+        expect(reorderRes.ok()).toBeTruthy();
+
+        await page.reload();
+        const afterReorder = await request.get(`${E2E_CONFIG.apiUrl}/api/scheduler`, { headers: authHeaders });
+        const ids = (await afterReorder.json()).events.map((e: { id: string }) => e.id);
+        expect(ids.indexOf(created2.id)).toBeLessThan(ids.indexOf(created.id));
+      } finally {
+        await request.delete(`${E2E_CONFIG.apiUrl}/api/scheduler/${created2.id}`, { headers: authHeaders });
+      }
 
       const updateRes = await request.put(`${E2E_CONFIG.apiUrl}/api/scheduler/${created.id}`, {
         headers: authHeaders,

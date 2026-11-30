@@ -107,9 +107,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   // ── Attach Bearer token automatically to backend API fetch calls ────
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
+  // Install synchronously on first render so child useEffects also receive Bearer auth.
+  if (typeof window !== 'undefined' && !(window as unknown as { __alomFetchPatched?: boolean }).__alomFetchPatched) {
+    (window as unknown as { __alomFetchPatched?: boolean }).__alomFetchPatched = true;
     const originalFetch = window.fetch.bind(window);
     window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -125,10 +125,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       return originalFetch(input, init);
     };
-    return () => {
-      window.fetch = originalFetch;
-    };
-  }, []);
+  }
 
   // ── Load tokens from localStorage on mount ──────────────────────────
 
@@ -264,6 +261,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const data = await res.json();
     localStorage.setItem(STORAGE_KEY_ACCESS, data.access_token);
     localStorage.setItem(STORAGE_KEY_REFRESH, data.refresh_token);
+    window.dispatchEvent(new Event('alom-auth-changed'));
 
     setState(prev => ({
       ...prev,
@@ -283,6 +281,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(() => {
     localStorage.removeItem(STORAGE_KEY_ACCESS);
     localStorage.removeItem(STORAGE_KEY_REFRESH);
+    window.dispatchEvent(new Event('alom-auth-changed'));
     if (refreshTimerRef.current) {
       clearInterval(refreshTimerRef.current);
     }

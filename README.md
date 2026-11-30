@@ -896,7 +896,9 @@ The browser sends binary PCM chunks, and the server mixes them into the main out
 - **Visual VU Meter** with 16-segment bars and animations (Framer Motion)
 - **Interactive Volume Control**
 - **Connection Indicator** with automatic reconnection
-- **Dark Studio UI** tailored for radio automation
+- **Dark & Light Studio Themes (WCAG AA+)** tailored for radio automation with CSS `--studio-*-rgb` semantic tokens and persistent user preference
+- **100% Bilingual Interface (EN / ES)** with bidirectional live switching across all studio panels, modals, settings, reports, toasts, and navigation
+- **Interactive Spotlight Tour** with SVG cutout overlay, automatic tab/modal navigation, and step-by-step operator guidance
 - **Cloud-Native Docker Compose** requiring no local audio hardware
 - **Music Library** with scanning, Mutagen metadata, search, pagination, and filters
 - **Saved Playlists** in PostgreSQL (create, save, load, append, replace, favorites)
@@ -906,8 +908,8 @@ The browser sends binary PCM chunks, and the server mixes them into the main out
 - **Configurable Crossfade** (fade in/out, mix point, dB trigger)
 - **Configurable File Types** (Music, Commercial, Jingle, Station ID, Voice Track, Bed, Podcast, News)
 - **JWT Authentication** with login, refresh, and PIN/password lock/unlock
-- **Granular Permissions System** (11 user permissions)
-- **Admin Panel** with user management (create, edit, delete, password reset, permissions)
+- **RBAC & Capability-Based Security** (11 granular permissions enforced end-to-end across backend REST/WebSocket `require_permission` guards and frontend `RequirePermission` / capability-gated UI controls)
+- **Admin Panel** with user management (create, edit, delete, password reset, granular permissions) and **6 Role Presets** (`Administrator`, `Program Director`, `Live DJ / Operator`, `Traffic / Ads`, `Music Curator`, `Observer`)
 - **Default Admin User** created automatically on first startup
 - **Configurable Waveform Display**
 - **Queue Persistence** in database
@@ -933,13 +935,15 @@ The browser sends binary PCM chunks, and the server mixes them into the main out
 
 ## Automated Testing (100% Docker)
 
-All test suites are centralized in [`UAT/`](./UAT/README.md) and run inside Docker containers via `docker-compose.yml` profiles:
+All test suites are centralized in [`UAT/README.md`](./UAT/README.md) and run inside Docker containers via [`docker-compose.yml`](./docker-compose.yml) profiles (`tests` and `e2e`):
 
-| Suite | Folder | Docker Profile | Commands |
-|---|---|---|---|
-| **Backend Pytest** (SQLite + `fakeredis`) | [`UAT/backend-pytest/`](./UAT/backend-pytest/README.md) | `tests` | `docker compose --profile tests build uat-tests && docker compose --profile tests run --rm uat-tests` |
-| **Playwright E2E** (Chromium + TypeScript) | [`UAT/playwright-e2e/`](./UAT/playwright-e2e/README.md) | `e2e` | `docker compose --profile e2e build playwright-tests && docker compose --profile e2e run --rm playwright-tests` |
-| **Legacy Scripts** (diagnostics / migrations) | [`UAT/legacy-scripts/`](./UAT/legacy-scripts/README.md) | Manual | Historical technical reference |
+| Suite | Folder | Docker Profile | Coverage | Commands |
+|---|---|---|---|---|
+| **Backend Pytest** (SQLite + `fakeredis`) | [`UAT/backend-pytest/`](./UAT/backend-pytest/README.md) | `tests` | Core API + Phases 1–6 RadioBOSS Fork (`89 passed`, `7 skipped`, `1 xfailed`, `2 xpassed`) | `docker compose --profile tests build uat-tests && docker compose --profile tests run --rm uat-tests` |
+| **Playwright E2E** (Chromium + TypeScript) | [`UAT/playwright-e2e/`](./UAT/playwright-e2e/README.md) | `e2e` | `01`–`26` (`39/39` E2E specs across all studio, RBAC, UX & RadioBOSS workflows) | `docker compose --profile e2e build playwright-tests && docker compose --profile e2e run --rm playwright-tests` |
+| **Legacy Scripts** (diagnostics / migrations) | [`UAT/legacy-scripts/`](./UAT/legacy-scripts/README.md) | Manual | Historical technical reference | — |
+
+See [`UAT/README.md`](./UAT/README.md) for the full test inventory and one-command full validation instructions.
 
 ---
 

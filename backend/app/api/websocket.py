@@ -301,6 +301,10 @@ async def _handle_ws_message(websocket: WebSocket, msg: dict, current_user=None)
             await websocket.send_json({"error": "Missing url for relay"})
             return
         if mode != "NONE":
+            from app.services.metadata_dispatcher import validate_webhook_url
+            if not validate_webhook_url(url):
+                await websocket.send_json({"error": "Invalid or unsafe relay URL"})
+                return
             engine.set_relay_url(url)
         engine.set_relay_mode(mode)
         await websocket.send_json({"status": "ok", "action": "set_relay", "mode": mode})
@@ -414,13 +418,30 @@ async def mic_websocket_endpoint(websocket: WebSocket, token: str | None = None)
             logger.info("MIC turned off due to WebSocket disconnect")
 
 
-async def audio_websocket_endpoint(websocket: WebSocket):
+async def audio_websocket_endpoint(websocket: WebSocket, token: str | None = None):
     """
     WebSocket endpoint at /ws/audio for streaming PCM audio to the browser.
 
-    The server sends raw PCM 16-bit stereo 44100Hz audio chunks as binary messages.
-    The browser receives these chunks and plays them via Web Audio API.
+    Requires a valid JWT access token passed as query parameter.
     """
+    token = token or websocket.query_params.get("token")
+    if not token:
+        await websocket.close(code=4001, reason="Authentication required")
+        return
+
+    current_user = None
+    try:
+        from app.auth.deps import validate_ws_token
+        from app.database import get_session_sync
+        async with get_session_sync()() as session:
+            current_user = await validate_ws_token(token, session)
+    except Exception as e:
+        logger.error(f"Audio WebSocket auth error: {e}")
+
+    if current_user is None:
+        await websocket.close(code=4001, reason="Invalid or expired token")
+        return
+
     await websocket.accept()
     engine = get_engine()
     logger.info("Audio WebSocket connected")
@@ -429,7 +450,7 @@ async def audio_websocket_endpoint(websocket: WebSocket):
     # This is critical: send_pcm runs from a non-asyncio thread (audio streaming thread),
     # so it needs the correct loop to schedule coroutines.
     loop = asyncio.get_running_loop()
-    send_queue: asyncio.Queue = asyncio.Queue(maxsize=24)
+    send_queue: asyncio.Queue = asyncio.Queue(maxsize=6)
 
     def _enqueue_from_thread(item):
         if send_queue.full():

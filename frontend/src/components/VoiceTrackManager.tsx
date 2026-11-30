@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { ChevronDown, ChevronRight, Play, Square, Trash2, Edit3, X, Check, Volume2 } from 'lucide-react';
 import { useConfirmDialog } from './ConfirmDialog';
+import { useToast } from '../lib/ToastContext';
+import { useI18n } from '../lib/I18nContext';
 
 interface VoiceTrack {
   id: string;
@@ -38,6 +40,8 @@ interface VoiceTrackManagerProps {
 }
 
 export function VoiceTrackManager({ queue = [], hideHeader }: VoiceTrackManagerProps) {
+  const { toast } = useToast();
+  const { dict, t } = useI18n();
 
   const [collapsed, setCollapsed] = useState(false);
   const [tracks, setTracks] = useState<VoiceTrack[]>([]);
@@ -128,10 +132,10 @@ export function VoiceTrackManager({ queue = [], hideHeader }: VoiceTrackManagerP
 
   const handleDelete = async (vt: VoiceTrack) => {
     const confirmed = await confirm({
-      title: 'Eliminar Voice Track',
-      message: `¿Eliminar este Voice Track (${formatDuration(vt.duration)})?`,
-      confirmLabel: 'Eliminar',
-      cancelLabel: 'Cancelar',
+      title: dict.voiceTrackPanel.deleteTitle,
+      message: t(dict.voiceTrackPanel.deleteConfirm, { duration: formatDuration(vt.duration) }),
+      confirmLabel: dict.voiceTrackPanel.delete,
+      cancelLabel: dict.voiceTrackPanel.cancel,
       variant: 'danger',
     });
     if (!confirmed) return;
@@ -143,6 +147,7 @@ export function VoiceTrackManager({ queue = [], hideHeader }: VoiceTrackManagerP
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setTracks(prev => prev.filter(t => t.id !== vt.id));
+      toast({ type: 'success', message: dict.voiceTrackPanel.deletedToast });
     } catch (err) {
       console.error('[VoiceTrackManager] Delete error:', err);
     }
@@ -178,7 +183,7 @@ export function VoiceTrackManager({ queue = [], hideHeader }: VoiceTrackManagerP
       setEditingId(null);
     } catch (err) {
       console.error('[VoiceTrackManager] Update error:', err);
-      alert('Error al actualizar el Voice Track');
+      toast({ type: 'error', message: dict.voiceTrackPanel.updateErrorToast });
     }
   };
 
@@ -209,16 +214,16 @@ export function VoiceTrackManager({ queue = [], hideHeader }: VoiceTrackManagerP
 
         <div className="max-h-[180px] overflow-y-auto">
           {loading ? (
-            <div className="text-center text-studio-text-dim text-xs py-4">Loading...</div>
+            <div className="text-center text-studio-text-dim text-xs py-4">{dict.voiceTrackPanel.loading}</div>
           ) : queue.length === 0 ? (
             <div className="text-center text-studio-text-dim text-xs py-4">
-              Queue is empty.<br />
-              <span className="text-indigo-400">Add songs to see assigned voice tracks</span>
+              {dict.voiceTrackPanel.queueEmpty}<br />
+              <span className="text-indigo-400">{dict.voiceTrackPanel.queueEmptyHint}</span>
             </div>
           ) : tracks.length === 0 ? (
             <div className="text-center text-studio-text-dim text-xs py-4">
-              No voice tracks assigned.<br />
-              <span className="text-indigo-400">Assign one from the Playlist tab 🎤</span>
+              {dict.voiceTrackPanel.noneAssigned}<br />
+              <span className="text-indigo-400">{dict.voiceTrackPanel.noneAssignedHint} 🎤</span>
             </div>
           ) : (
             <div className="divide-y divide-studio-border/30">
@@ -267,7 +272,7 @@ export function VoiceTrackManager({ queue = [], hideHeader }: VoiceTrackManagerP
                     <button
                       onClick={() => handleDelete(vt)}
                       className="shrink-0 w-6 h-6 flex items-center justify-center rounded text-studio-text-dim hover:text-red-400 hover:bg-red-400/10 transition-colors"
-                      title="Delete"
+                      title={dict.common.delete}
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
@@ -284,7 +289,7 @@ export function VoiceTrackManager({ queue = [], hideHeader }: VoiceTrackManagerP
                           min="0"
                           value={editIntro}
                           onChange={(e) => setEditIntro(parseFloat(e.target.value) || 0)}
-                          className="w-16 bg-studio-bg border border-studio-border rounded px-1.5 py-0.5 text-[11px] text-white text-center"
+                          className="w-16 bg-studio-bg border border-studio-border rounded px-1.5 py-0.5 text-[11px] text-studio-text text-center"
                         />
                       </div>
                       <div className="flex-1 flex items-center gap-1">
@@ -295,20 +300,20 @@ export function VoiceTrackManager({ queue = [], hideHeader }: VoiceTrackManagerP
                           min="0"
                           value={editOutro}
                           onChange={(e) => setEditOutro(parseFloat(e.target.value) || 0)}
-                          className="w-16 bg-studio-bg border border-studio-border rounded px-1.5 py-0.5 text-[11px] text-white text-center"
+                          className="w-16 bg-studio-bg border border-studio-border rounded px-1.5 py-0.5 text-[11px] text-studio-text text-center"
                         />
                       </div>
                       <button
                         onClick={() => saveEditing(vt)}
                         className="shrink-0 w-6 h-6 flex items-center justify-center rounded text-green-400 hover:bg-green-400/10 transition-colors"
-                        title="Save"
+                        title={dict.common.save}
                       >
                         <Check className="w-3.5 h-3.5" />
                       </button>
                       <button
                         onClick={cancelEditing}
-                        className="shrink-0 w-6 h-6 flex items-center justify-center rounded text-studio-text-dim hover:text-white transition-colors"
-                        title="Cancel"
+                        className="shrink-0 w-6 h-6 flex items-center justify-center rounded text-studio-text-dim hover:text-studio-text transition-colors"
+                        title={dict.common.cancel}
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>

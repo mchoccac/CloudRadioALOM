@@ -30,7 +30,7 @@ from app.models.models import FileType, MusicTrack, TrackTag, AppSetting
 from app.services.library_scanner import LibraryScanner
 from app.utils.waveform import generate_waveform_peaks
 from app.api.settings import _set_setting
-from app.auth.deps import get_current_user
+from app.auth.deps import get_current_user, require_permission, PERM_MANAGE_LIBRARY
 
 _scan_in_progress = False
 
@@ -58,7 +58,7 @@ class BatchAnalyzeRequest(BaseModel):
     threshold_db: float = -45.0
 
 
-@router.post("/batch-update")
+@router.post("/batch-update", dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def batch_update_tracks(
     payload: BatchUpdateRequest,
     db: AsyncSession = Depends(get_session),
@@ -82,7 +82,7 @@ async def batch_update_tracks(
     return {"updated": len(tracks)}
 
 
-@router.post("/batch-analyze")
+@router.post("/batch-analyze", dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def batch_analyze_tracks(
     payload: BatchAnalyzeRequest,
     db: AsyncSession = Depends(get_session),
@@ -151,7 +151,7 @@ async def get_track(track_id: str, db: AsyncSession = Depends(get_session)):
     return MusicTrackResponse.model_validate(track)
 
 
-@router.put("/tracks/{track_id}", response_model=MusicTrackResponse)
+@router.put("/tracks/{track_id}", response_model=MusicTrackResponse, dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def update_track(
     track_id: str,
     update: MusicTrackUpdate,
@@ -187,7 +187,7 @@ async def update_track(
     return MusicTrackResponse.model_validate(track)
 
 
-@router.delete("/tracks/{track_id}", status_code=204)
+@router.delete("/tracks/{track_id}", status_code=204, dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def delete_track(track_id: str, db: AsyncSession = Depends(get_session)):
     """Delete a track from the library."""
     scanner = LibraryScanner(db)
@@ -213,7 +213,7 @@ async def stream_pfl_audio(track_id: str, db: AsyncSession = Depends(get_session
     return FileResponse(str(filepath), filename=filepath.name)
 
 
-@router.post("/tracks/{track_id}/auto-trim", response_model=MusicTrackResponse)
+@router.post("/tracks/{track_id}/auto-trim", response_model=MusicTrackResponse, dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def auto_trim_track(
     track_id: str,
     threshold_db: float = Query(-45.0, ge=-80.0, le=-10.0),
@@ -256,7 +256,7 @@ async def get_scan_status(db: AsyncSession = Depends(get_session)):
 class ScanPathsRequest(BaseModel):
     paths: str
 
-@router.post("/scan/paths")
+@router.post("/scan/paths", dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def save_scan_paths(
     request: ScanPathsRequest,
     db: AsyncSession = Depends(get_session)
@@ -273,7 +273,7 @@ async def save_scan_paths(
     await db.commit()
     return {"status": "ok"}
 
-@router.post("/scan", response_model=LibraryScanResponse)
+@router.post("/scan", response_model=LibraryScanResponse, dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def scan_library(
     request: LibraryScanRequest,
     db: AsyncSession = Depends(get_session),
@@ -316,7 +316,7 @@ async def list_file_types(db: AsyncSession = Depends(get_session)):
     return [FileTypeResponse.model_validate(ft) for ft in file_types]
 
 
-@router.post("/file-types", response_model=FileTypeResponse, status_code=201)
+@router.post("/file-types", response_model=FileTypeResponse, status_code=201, dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def create_file_type(
     ft: FileTypeCreate,
     db: AsyncSession = Depends(get_session),
@@ -329,7 +329,7 @@ async def create_file_type(
     return FileTypeResponse.model_validate(new_ft)
 
 
-@router.delete("/file-types/{file_type_id}", status_code=204)
+@router.delete("/file-types/{file_type_id}", status_code=204, dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def delete_file_type(file_type_id: str, db: AsyncSession = Depends(get_session)):
     """Delete a file type."""
     from sqlalchemy import select
@@ -343,7 +343,7 @@ async def delete_file_type(file_type_id: str, db: AsyncSession = Depends(get_ses
 
 # ─── Waveform Generation ──────────────────────────────────────────────
 
-@router.post("/tracks/{track_id}/waveform")
+@router.post("/tracks/{track_id}/waveform", dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def generate_track_waveform(
     track_id: str,
     db: AsyncSession = Depends(get_session),
@@ -405,7 +405,7 @@ def _get_lufs_scanner():
     return _lufs_scanner_instance
 
 
-@router.post("/scan-lufs")
+@router.post("/scan-lufs", dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def scan_lufs(request: LufsScanRequest, background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_session)):
     """
     Disparar escaneo LUFS en segundo plano.

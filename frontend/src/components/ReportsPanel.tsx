@@ -8,6 +8,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
+import { useI18n } from '@/lib/I18nContext';
 import {
   downloadReport,
   fetchReportStats,
@@ -27,12 +28,12 @@ interface ReportFormState {
   format: ReportFormat;
 }
 
-const FILE_TYPE_OPTIONS = [
-  { value: '', label: 'Todos los tipos' },
-  { value: 'Music', label: 'Música' },
-  { value: 'Commercial', label: 'Comerciales' },
-  { value: 'Jingle', label: 'Jingles' },
-  { value: 'Station ID', label: 'Identificadores' },
+const FILE_TYPE_OPTIONS: { value: string; labelKey: 'allTypes' | 'typeMusic' | 'typeCommercials' | 'typeJingles' | 'typeStationIds' }[] = [
+  { value: '', labelKey: 'allTypes' },
+  { value: 'Music', labelKey: 'typeMusic' },
+  { value: 'Commercial', labelKey: 'typeCommercials' },
+  { value: 'Jingle', labelKey: 'typeJingles' },
+  { value: 'Station ID', labelKey: 'typeStationIds' },
 ];
 
 const FORMAT_OPTIONS: { value: ReportFormat; label: string; icon: string }[] = [
@@ -41,11 +42,11 @@ const FORMAT_OPTIONS: { value: ReportFormat; label: string; icon: string }[] = [
   { value: 'txt', label: 'TXT', icon: '📄' },
 ];
 
-const PRESET_RANGES = [
-  { label: 'Hoy', getValue: () => ({ start: todayISO(), end: todayISO() }) },
-  { label: 'Últimos 7 días', getValue: () => ({ start: daysAgoISO(7), end: todayISO() }) },
-  { label: 'Últimos 30 días', getValue: () => ({ start: daysAgoISO(30), end: todayISO() }) },
-  { label: 'Este mes', getValue: () => {
+const PRESET_RANGES: { labelKey: 'presetToday' | 'preset7Days' | 'preset30Days' | 'presetThisMonth'; getValue: () => { start: string; end: string } }[] = [
+  { labelKey: 'presetToday', getValue: () => ({ start: todayISO(), end: todayISO() }) },
+  { labelKey: 'preset7Days', getValue: () => ({ start: daysAgoISO(7), end: todayISO() }) },
+  { labelKey: 'preset30Days', getValue: () => ({ start: daysAgoISO(30), end: todayISO() }) },
+  { labelKey: 'presetThisMonth', getValue: () => {
     const now = new Date();
     const start = new Date(now.getFullYear(), now.getMonth(), 1);
     return { start: start.toISOString().split('T')[0], end: todayISO() };
@@ -53,6 +54,7 @@ const PRESET_RANGES = [
 ];
 
 export default function ReportsPanel() {
+  const { dict, t } = useI18n();
   const [form, setForm] = useState<ReportFormState>({
     start_date: daysAgoISO(7),
     end_date: todayISO(),
@@ -119,17 +121,17 @@ export default function ReportsPanel() {
 
   return (
     <div className="p-4 space-y-6">
-      <h2 className="text-xl font-bold text-white">📋 Reportes de Reproducción</h2>
+      <h2 className="text-xl font-bold text-studio-text">📋 {dict.settingsReports.playbackReportsTitle}</h2>
 
       {/* Preset date ranges */}
       <div className="flex flex-wrap gap-2">
         {PRESET_RANGES.map((preset) => (
           <button
-            key={preset.label}
+            key={preset.labelKey}
             onClick={() => handlePreset(preset)}
-            className="px-3 py-1.5 text-sm bg-gray-700 hover:bg-gray-600 text-gray-200 rounded transition-colors"
+            className="px-3 py-1.5 text-sm bg-studio-surface-2 hover:bg-studio-border text-studio-text rounded transition-colors"
           >
-            {preset.label}
+            {dict.settingsReports[preset.labelKey]}
           </button>
         ))}
       </div>
@@ -138,56 +140,56 @@ export default function ReportsPanel() {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Start Date */}
         <div>
-          <label className="block text-sm text-gray-400 mb-1">Fecha inicio</label>
+          <label className="block text-sm text-studio-text-dim mb-1">{dict.settingsReports.startDate}</label>
           <input
             type="date"
             value={form.start_date}
             onChange={(e) => setForm((p) => ({ ...p, start_date: e.target.value }))}
-            className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded text-white text-sm focus:border-blue-500 focus:outline-none"
+            className="w-full px-3 py-2 bg-studio-surface-2 border border-studio-border rounded text-studio-text text-sm focus:border-studio-accent focus:outline-none"
           />
         </div>
 
         {/* End Date */}
         <div>
-          <label className="block text-sm text-gray-400 mb-1">Fecha fin</label>
+          <label className="block text-sm text-studio-text-dim mb-1">{dict.settingsReports.endDate}</label>
           <input
             type="date"
             value={form.end_date}
             onChange={(e) => setForm((p) => ({ ...p, end_date: e.target.value }))}
-            className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded text-white text-sm focus:border-blue-500 focus:outline-none"
+            className="w-full px-3 py-2 bg-studio-surface-2 border border-studio-border rounded text-studio-text text-sm focus:border-studio-accent focus:outline-none"
           />
         </div>
 
         {/* File Type Filter */}
         <div>
-          <label className="block text-sm text-gray-400 mb-1">Tipo de archivo</label>
+          <label className="block text-sm text-studio-text-dim mb-1">{dict.settingsReports.fileType}</label>
           <select
             value={form.file_type}
             onChange={(e) => setForm((p) => ({ ...p, file_type: e.target.value }))}
-            className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded text-white text-sm focus:border-blue-500 focus:outline-none"
+            className="w-full px-3 py-2 bg-studio-surface-2 border border-studio-border rounded text-studio-text text-sm focus:border-studio-accent focus:outline-none"
           >
             {FILE_TYPE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
+              <option key={opt.value} value={opt.value}>{dict.settingsReports[opt.labelKey]}</option>
             ))}
           </select>
         </div>
 
         {/* Search Query */}
         <div>
-          <label className="block text-sm text-gray-400 mb-1">Buscar (título/artista)</label>
+          <label className="block text-sm text-studio-text-dim mb-1">{dict.settingsReports.searchLabel}</label>
           <input
             type="text"
             value={form.search_query}
             onChange={(e) => setForm((p) => ({ ...p, search_query: e.target.value }))}
-            placeholder="Ej: Juanes, comercial..."
-            className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded text-white text-sm focus:border-blue-500 focus:outline-none"
+            placeholder={dict.settingsReports.searchPlaceholder}
+            className="w-full px-3 py-2 bg-studio-surface-2 border border-studio-border rounded text-studio-text text-sm focus:border-studio-accent focus:outline-none"
           />
         </div>
       </div>
 
       {/* Format selector + Generate button */}
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-sm text-gray-400">Formato:</span>
+        <span className="text-sm text-studio-text-dim">{dict.settingsReports.formatLabel}</span>
         <div className="flex gap-2">
           {FORMAT_OPTIONS.map((opt) => (
             <button
@@ -196,7 +198,7 @@ export default function ReportsPanel() {
               className={`px-3 py-1.5 text-sm rounded transition-colors ${
                 form.format === opt.value
                   ? 'bg-blue-600 text-white'
-                  : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
+                  : 'bg-studio-surface-2 text-studio-text-dim hover:bg-studio-border hover:text-studio-text'
               }`}
             >
               {opt.icon} {opt.label}
@@ -207,54 +209,54 @@ export default function ReportsPanel() {
         <button
           onClick={handleGenerate}
           disabled={generating}
-          className="ml-auto px-6 py-2 bg-green-600 hover:bg-green-500 disabled:bg-gray-600 text-white rounded font-medium transition-colors"
+          className="ml-auto px-6 py-2 bg-green-600 hover:bg-green-500 disabled:bg-studio-surface-2 disabled:text-studio-text-dim text-white rounded font-medium transition-colors"
         >
-          {generating ? 'Generando...' : '📥 Descargar Reporte'}
+          {generating ? dict.settingsReports.generating : dict.settingsReports.downloadReport}
         </button>
       </div>
 
       {/* Error message */}
       {error && (
-        <div className="p-3 bg-red-900/50 border border-red-700 rounded text-red-300 text-sm">
+        <div className="p-3 bg-red-500/15 border border-red-500/30 rounded text-red-700 dark:text-red-300 text-sm">
           {error}
         </div>
       )}
 
       {/* Statistics Summary */}
-      <div className="bg-gray-800/50 rounded-lg p-4 border border-gray-700">
-        <h3 className="text-lg font-semibold text-white mb-3">📊 Resumen del período</h3>
+      <div className="bg-studio-surface-2/50 rounded-lg p-4 border border-studio-border">
+        <h3 className="text-lg font-semibold text-studio-text mb-3">{dict.settingsReports.periodSummary}</h3>
 
         {loading ? (
-          <div className="text-gray-400 text-sm animate-pulse">Cargando estadísticas...</div>
+          <div className="text-studio-text-dim text-sm animate-pulse">{dict.settingsReports.loadingStats}</div>
         ) : stats ? (
           <div className="space-y-4">
             {/* Totals */}
             <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-              <div className="bg-gray-800 rounded p-3 text-center">
-                <div className="text-2xl font-bold text-blue-400">{stats.total_tracks}</div>
-                <div className="text-xs text-gray-400 mt-1">Pistas reproducidas</div>
+              <div className="bg-studio-surface rounded p-3 text-center border border-studio-border/50">
+                <div className="text-2xl font-bold text-blue-600 dark:text-blue-400">{stats.total_tracks}</div>
+                <div className="text-xs text-studio-text-dim mt-1">{dict.settingsReports.tracksPlayed}</div>
               </div>
-              <div className="bg-gray-800 rounded p-3 text-center">
-                <div className="text-2xl font-bold text-green-400">{stats.total_play_time_formatted}</div>
-                <div className="text-xs text-gray-400 mt-1">Tiempo al aire</div>
+              <div className="bg-studio-surface rounded p-3 text-center border border-studio-border/50">
+                <div className="text-2xl font-bold text-emerald-600 dark:text-green-400">{stats.total_play_time_formatted}</div>
+                <div className="text-xs text-studio-text-dim mt-1">{dict.settingsReports.airTimeLabel}</div>
               </div>
-              <div className="bg-gray-800 rounded p-3 text-center col-span-2 md:col-span-1">
-                <div className="text-sm text-gray-400">
+              <div className="bg-studio-surface rounded p-3 text-center col-span-2 md:col-span-1 border border-studio-border/50">
+                <div className="text-sm text-studio-text-dim">
                   {stats.start_date} → {stats.end_date}
                 </div>
-                <div className="text-xs text-gray-500 mt-1">Período</div>
+                <div className="text-xs text-studio-text-dim/70 mt-1">{dict.settingsReports.periodLabel}</div>
               </div>
             </div>
 
             {/* Breakdown by type */}
             {stats.breakdown.length > 0 && (
               <div>
-                <h4 className="text-sm font-medium text-gray-300 mb-2">Desglose por tipo:</h4>
+                <h4 className="text-sm font-medium text-studio-text mb-2">{dict.settingsReports.breakdownByType}:</h4>
                 <div className="space-y-2">
                   {stats.breakdown.map((item) => (
                     <div key={item.file_type} className="flex items-center gap-3">
-                      <span className="text-sm text-gray-300 w-28">{item.file_type}</span>
-                      <div className="flex-1 bg-gray-700 rounded-full h-2.5">
+                      <span className="text-sm text-studio-text w-28">{item.file_type}</span>
+                      <div className="flex-1 bg-studio-surface-2 rounded-full h-2.5">
                         <div
                           className="bg-blue-500 h-2.5 rounded-full transition-all"
                           style={{
@@ -265,10 +267,10 @@ export default function ReportsPanel() {
                           }}
                         />
                       </div>
-                      <span className="text-xs text-gray-400 w-20 text-right">
-                        {item.count} pistas
+                      <span className="text-xs text-studio-text-dim w-20 text-right">
+                        {t(dict.settingsReports.tracksCountUnit, { count: item.count })}
                       </span>
-                      <span className="text-xs text-gray-500 w-16 text-right">
+                      <span className="text-xs text-studio-text-dim/70 w-16 text-right">
                         {formatSeconds(item.total_seconds)}
                       </span>
                     </div>
@@ -278,7 +280,7 @@ export default function ReportsPanel() {
             )}
           </div>
         ) : (
-          <div className="text-gray-500 text-sm">Selecciona un rango de fechas para ver estadísticas.</div>
+          <div className="text-studio-text-dim text-sm">{dict.settingsReports.selectRangeStats}</div>
         )}
       </div>
     </div>

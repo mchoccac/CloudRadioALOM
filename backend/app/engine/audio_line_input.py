@@ -408,6 +408,10 @@ class AudioLineInput:
         file_obj = None
 
         try:
+            from app.services.metadata_dispatcher import validate_webhook_url
+            if not validate_webhook_url(self._url):
+                raise ValueError(f"Blocked unsafe relay URL: {self._url}")
+
             # Abrir el stream remoto
             logger.info(f"Conectando a stream remoto: {self._url}")
 

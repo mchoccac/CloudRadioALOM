@@ -8,26 +8,39 @@ interface Props {
 }
 
 export function VolumeControl({ volume, onChange }: Props) {
-  const [isHovered, setIsHovered] = useState(false);
+  const [prevVolume, setPrevVolume] = useState(0.8);
 
   const handleChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
-      onChange(parseFloat(e.target.value));
+      const val = parseFloat(e.target.value);
+      if (val > 0) setPrevVolume(val);
+      onChange(val);
     },
     [onChange]
   );
 
+  const toggleMute = useCallback(() => {
+    if (volume > 0) {
+      setPrevVolume(volume);
+      onChange(0);
+    } else {
+      onChange(prevVolume > 0 ? prevVolume : 0.8);
+    }
+  }, [volume, prevVolume, onChange]);
+
   const volumePercent = Math.round(volume * 100);
 
   return (
-    <div
-      className="flex items-center gap-2"
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-    >
-      <span className="text-sm select-none">
+    <div className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={toggleMute}
+        className="text-sm select-none hover:opacity-80 transition-opacity"
+        title={volumePercent === 0 ? 'Unmute' : 'Mute'}
+        aria-label={volumePercent === 0 ? 'Unmute' : 'Mute'}
+      >
         {volumePercent === 0 ? '🔇' : volumePercent < 50 ? '🔉' : '🔊'}
-      </span>
+      </button>
       <div className="relative flex items-center">
         <input
           type="range"
@@ -48,11 +61,9 @@ export function VolumeControl({ volume, onChange }: Props) {
           style={{ width: `${volumePercent}%` }}
         />
       </div>
-      {isHovered && (
-        <span className="text-xs text-studio-text-dim font-mono w-8 text-right">
-          {volumePercent}
-        </span>
-      )}
+      <span className="text-xs text-studio-text-dim font-mono w-8 text-right tabular-nums">
+        {volumePercent}%
+      </span>
     </div>
   );
 }

@@ -18,7 +18,7 @@ from sqlalchemy import select
 from app.database import get_session
 from app.models.models import CartWallConfig
 from app.engine.radio_engine import get_engine
-from app.auth.deps import get_current_user
+from app.auth.deps import get_current_user, require_permission, PERM_MANAGE_CARTWALL, PERM_PLAYBACK_CONTROL
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +125,7 @@ async def get_config(config_id: str, db: AsyncSession = Depends(get_session)):
     return _to_response(config)
 
 
-@router.post("/configs", response_model=CartWallResponse, status_code=201)
+@router.post("/configs", response_model=CartWallResponse, status_code=201, dependencies=[Depends(require_permission(PERM_MANAGE_CARTWALL))])
 async def create_config(
     create: CartWallCreate,
     db: AsyncSession = Depends(get_session),
@@ -144,7 +144,7 @@ async def create_config(
     return _to_response(config)
 
 
-@router.put("/configs/{config_id}", response_model=CartWallResponse)
+@router.put("/configs/{config_id}", response_model=CartWallResponse, dependencies=[Depends(require_permission(PERM_MANAGE_CARTWALL))])
 async def update_config(
     config_id: str,
     update: CartWallUpdate,
@@ -170,7 +170,7 @@ async def update_config(
     return _to_response(config)
 
 
-@router.delete("/configs/{config_id}", status_code=204)
+@router.delete("/configs/{config_id}", status_code=204, dependencies=[Depends(require_permission(PERM_MANAGE_CARTWALL))])
 async def delete_config(config_id: str, db: AsyncSession = Depends(get_session)):
     """Delete a cart wall configuration."""
     result = await db.execute(select(CartWallConfig).where(CartWallConfig.id == config_id))
@@ -182,7 +182,7 @@ async def delete_config(config_id: str, db: AsyncSession = Depends(get_session))
     logger.info(f"Deleted cart wall config: {config.id}")
 
 
-@router.post("/play/{cell_id}")
+@router.post("/play/{cell_id}", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
 async def play_cart_cell(cell_id: str, db: AsyncSession = Depends(get_session)):
     """
     Play the audio assigned to a specific cart wall cell.
@@ -212,7 +212,7 @@ async def play_cart_cell(cell_id: str, db: AsyncSession = Depends(get_session)):
     return {"status": "ok", "cell_id": cell_id, "filename": cell.filename, "name": cell.name}
 
 
-@router.post("/stop")
+@router.post("/stop", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
 async def stop_all_carts():
     """Stop all currently playing cart/jingle items."""
     engine = get_engine()

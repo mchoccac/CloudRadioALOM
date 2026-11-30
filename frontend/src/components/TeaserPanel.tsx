@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Play, Square, ChevronDown, ChevronRight, Trash2 } from 'lucide-react';
+import { useI18n } from '../lib/I18nContext';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -28,6 +29,7 @@ interface TeaserPanelProps {
 }
 
 export function TeaserPanel({ hideHeader }: TeaserPanelProps) {
+  const { dict } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
 
   const [generating, setGenerating] = useState(false);
@@ -239,7 +241,7 @@ export function TeaserPanel({ hideHeader }: TeaserPanelProps) {
                 : 'bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white shadow-lg shadow-amber-600/20'
             }`}
           >
-            {generating ? '⏳ Generating...' : '🎯 Generate Teaser'}
+            {generating ? `⏳ ${dict.teaserPanel.generating}` : `🎯 ${dict.teaserPanel.generate}`}
           </button>
 
           {/* Error message (silent, no alert) */}
@@ -261,15 +263,15 @@ export function TeaserPanel({ hideHeader }: TeaserPanelProps) {
               />
               <div className="w-7 h-4 bg-studio-surface-2 rounded-full peer peer-checked:bg-amber-500 peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3 after:w-3 after:transition-all" />
             </label>
-            <span>Auto</span>
+            <span>{dict.teaserPanel.auto}</span>
             <select
               value={autoInterval}
               onChange={(e) => setAutoInterval(e.target.value as typeof autoInterval)}
-              className="bg-studio-bg border border-studio-border rounded text-[10px] px-1 py-0.5 text-white"
+              className="bg-studio-bg border border-studio-border rounded text-[10px] px-1 py-0.5 text-studio-text"
             >
-              <option value="10">every 10 tracks</option>
-              <option value="30min">every 30 mins</option>
-              <option value="1h">every 1 hour</option>
+              <option value="10">{dict.teaserPanel.every10}</option>
+              <option value="30min">{dict.teaserPanel.every30m}</option>
+              <option value="1h">{dict.teaserPanel.every1h}</option>
             </select>
           </div>
 
@@ -277,15 +279,15 @@ export function TeaserPanel({ hideHeader }: TeaserPanelProps) {
           {lastTeaser ? (
             <div className="p-2 rounded bg-studio-surface-2/50 space-y-1">
               <div className="flex items-center justify-between">
-                <div className="text-[9px] text-studio-text-dim uppercase tracking-wider">📋 Latest</div>
+                <div className="text-[9px] text-studio-text-dim uppercase tracking-wider">📋 {dict.teaserPanel.latest}</div>
                 {lastTeaser.id && (
                   <button
                     onClick={() => handleDelete(lastTeaser.id!)}
                     className="flex items-center gap-1 text-[9px] text-studio-text-dim hover:text-red-400 transition-colors"
-                    title="Delete current teaser"
+                    title={dict.teaserPanel.deleteTitle}
                   >
                     <Trash2 className="w-3 h-3" />
-                    <span>Delete</span>
+                    <span>{dict.teaserPanel.delete}</span>
                   </button>
                 )}
               </div>
@@ -293,7 +295,7 @@ export function TeaserPanel({ hideHeader }: TeaserPanelProps) {
               {/* Preview button */}
               <button
                 onClick={() => lastTeaser.id && handlePreview(lastTeaser.id)}
-                className="flex items-center gap-1.5 text-[11px] text-white hover:text-amber-400 transition-colors w-full text-left"
+                className="flex items-center gap-1.5 text-[11px] text-studio-text hover:text-amber-400 transition-colors w-full text-left"
                 title={playingId === lastTeaser.id ? 'Stop' : 'Preview teaser'}
               >
                 {playingId === lastTeaser.id ? (
@@ -362,7 +364,7 @@ export function TeaserPanel({ hideHeader }: TeaserPanelProps) {
                         <button
                           onClick={() => handleDelete(item.id)}
                           className="shrink-0 w-5 h-5 flex items-center justify-center rounded text-studio-text-dim hover:text-red-400 hover:bg-red-400/10 transition-all"
-                          title="Delete teaser"
+                          title={dict.common.delete}
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>

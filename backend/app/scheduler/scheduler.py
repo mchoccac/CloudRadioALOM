@@ -353,18 +353,17 @@ class RadioScheduler:
                 event._executed = True
 
     async def _scheduler_loop(self):
-        """Main scheduler loop - checks every 5 seconds for one-time events."""
+        """Main scheduler loop - 1-second tick for second-level accuracy and AdScheduleSlots."""
         while self._running:
             try:
                 now = datetime.now()
                 await self._check_events(now)
-                # Check every 5 seconds for one-time events with exact datetime
-                await asyncio.sleep(5)
+                await asyncio.sleep(1)
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 logger.error(f"Scheduler loop error: {e}")
-                await asyncio.sleep(5)
+                await asyncio.sleep(1)
 
     async def _check_events(self, now: datetime):
         """Check if any time-based events should run at the current time.
@@ -375,12 +374,37 @@ class RadioScheduler:
 
         engine = get_engine()
 
-        # Reset _executed flag for recurring events when minute changes
+        # Evaluate AdScheduleSlots once per minute
+        minute_key = (now.year, now.month, now.day, now.hour, now.minute)
+        if getattr(self, "_last_ad_minute", None) != minute_key:
+            self._last_ad_minute = minute_key
+            try:
+                from app.database import get_session_sync
+                from app.services.ad_scheduler import get_due_ad_spots
+                from app.services.redis_queue import add_to_queue
+                sf = get_session_sync()
+                if sf is not None:
+                    async with sf() as session:
+                        spots = await get_due_ad_spots(session, now.hour, now.minute)
+                        for spot in spots:
+                            if getattr(spot, "filepath", None):
+                                await add_to_queue(spot.filepath, is_scheduled=True)
+            except Exception as exc:
+                logger.debug(f"AdScheduleSlot check error: {exc}")
+
+        # Reset _executed flag for recurring events when minute changes (or repeat_interval_min elapses)
         for event in self._events:
             if event.trigger_type == "dtmf":
                 continue  # No depende del reloj
+            if getattr(event, "end_date", None) and now > event.end_date:
+                event.enabled = False
+                continue
             if event.scheduled_at is None and event._executed:
-                if now.hour != event.hour or now.minute != event.minute:
+                if event.repeat_interval_min and getattr(event, "_last_run_at", None):
+                    if (now - event._last_run_at).total_seconds() >= event.repeat_interval_min * 60:
+                        if event._repeat_remaining is None or event._repeat_remaining > 0:
+                            event._executed = False
+                elif now.hour != event.hour or now.minute != event.minute:
                     event._executed = False
 
         for event in self._events:
@@ -414,12 +438,14 @@ class RadioScheduler:
                 if py_weekday not in event.days_of_week:
                     continue
 
-            # Check time for recurring events
-            if now.hour == event.hour and now.minute == event.minute:
+            # Check time for recurring events (respecting second)
+            is_repeat_due = bool(event.repeat_interval_min and getattr(event, "_last_run_at", None) and not event._executed)
+            if (now.hour == event.hour and now.minute == event.minute and now.second >= (event.second or 0)) or is_repeat_due:
                 if event._executed:
                     continue
                 await self._execute_event(event, engine)
                 event._executed = True
+                event._last_run_at = now
 
     # ─── DTMF Redis Listener ────────────────────────────────────
 
@@ -621,8 +647,22 @@ class RadioScheduler:
                     logger.error(f"Error in say_time_temp event: {e}")
 
             elif event.action == "generate":
-                # Placeholder for playlist generation
-                logger.info(f"Playlist generation requested: {event.filename}")
+                from app.database import get_session_sync
+                from app.services.playlist_generator import generator
+                from app.services.redis_queue import add_to_queue
+                sf = get_session_sync()
+                if sf is not None:
+                    count = 4
+                    try:
+                        count = max(1, min(20, int(event.filename or 4)))
+                    except (TypeError, ValueError):
+                        pass
+                    async with sf() as session:
+                        for _ in range(count):
+                            tr = await generator.get_next_track(session)
+                            if tr and tr.filepath:
+                                await add_to_queue(tr.filepath, is_scheduled=True)
+                    logger.info(f"Scheduler generated {count} tracks via PlaylistGeneratorPro")
 
             elif event.action in ("enable_autodj", "disable_autodj"):
                 from app.redis_client import get_redis
@@ -635,7 +675,7 @@ class RadioScheduler:
             elif event.action == "start_relay":
                 if event.filename:
                     engine.set_relay_url(event.filename)
-                engine.set_relay_mode("GLOBAL_RELAY")
+                engine.set_relay_mode("GLOBAL")
                 logger.info("Scheduler executed start_relay")
 
             elif event.action == "stop_relay":
@@ -649,7 +689,7 @@ class RadioScheduler:
                 from app.models.models import MusicTrack
                 from app.services.redis_queue import add_to_queue
 
-                cat = (event.command_params or event.filename or "A").strip()
+                cat = (getattr(event, "command_params", None) or event.filename or "A").strip()
                 async with get_session_sync()() as session:
                     res = await session.execute(
                         select(MusicTrack).where(MusicTrack.category == cat, MusicTrack.disabled == False).limit(50)

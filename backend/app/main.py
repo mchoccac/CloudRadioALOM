@@ -5,6 +5,7 @@ Web-based radio automation software inspired by ALOM.
 """
 
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -26,6 +27,8 @@ from app.api.voicetrack import router as voicetrack_router
 from app.api.rss import router as rss_router
 from app.api.ads import router as ads_router
 from app.api.metadata import router as metadata_router
+from app.api.metrics import router as metrics_router
+from app.api.broadcast_pro import router as broadcast_pro_router
 from app.api.websocket import websocket_endpoint, mic_websocket_endpoint, audio_websocket_endpoint
 
 from app.scheduler.scheduler import get_scheduler
@@ -166,6 +169,18 @@ async def lifespan(app: FastAPI):
                     days_of_week=[i for i, c in enumerate(db_event.days_of_week) if c == '1'],
                     overlay=db_event.overlay,
                     enabled=db_event.enabled,
+                    insert_position=db_event.insert_position,
+                    run_immediately=db_event.run_immediately,
+                    pause_playlist=db_event.pause_playlist,
+                    playlist_volume=db_event.playlist_volume,
+                    shuffle_before_insert=db_event.shuffle_before_insert,
+                    do_not_run_if_stopped=db_event.do_not_run_if_stopped,
+                    repeat_interval_min=db_event.repeat_interval_min,
+                    repeat_count=db_event.repeat_count,
+                    intro_file=db_event.intro_file,
+                    outro_file=db_event.outro_file,
+                    trigger_type=db_event.trigger_type,
+                    dtmf_sequence=db_event.dtmf_sequence,
                 )
                 scheduler.add_event(se)
 
@@ -212,6 +227,19 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 logger.warning(f"Could not update Redis volume on startup: {e}")
             logger.info(f"Loaded volume from database: {volume_settings.volume}")
+
+            # Load DSP chain configuration from database
+            try:
+                from app.models.models import DSPConfigDB
+                from app.engine.dsp_processor import get_dsp_chain
+                import json as _json
+                dsp_res = await session.execute(select(DSPConfigDB).limit(1))
+                dsp_db = dsp_res.scalar_one_or_none()
+                if dsp_db and dsp_db.config_json:
+                    get_dsp_chain().from_dict(_json.loads(dsp_db.config_json))
+                    logger.info("Loaded DSP FX configuration from database")
+            except Exception as e:
+                logger.warning(f"Could not load DSP config on startup: {e}")
             
             break
     except Exception as e:
@@ -223,17 +251,35 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Error loading scheduler events: {e}")
 
-    # ─── Start Stream Archiver ─────────────────────────────────────
+    # ─── Start Stream Archiver (only if enabled in DB) ───────────
+    cleanup_task = None
     try:
         from app.services.stream_archiver import get_archiver, archive_cleanup_worker
-        archiver = get_archiver()
-        archiver.start(engine)
-        # Start cleanup worker (runs daily)
-        cleanup_task = asyncio.create_task(archive_cleanup_worker())
-        logger.info("Stream Archiver and cleanup worker started")
+        from app.api.archive import _get_archive_enabled
+        from app.database import _async_session_maker
+        archive_enabled = True
+        if _async_session_maker is not None:
+            async with _async_session_maker() as _arch_sess:
+                archive_enabled = await _get_archive_enabled(_arch_sess)
+        if archive_enabled:
+            archiver = get_archiver()
+            archiver.start(engine)
+            cleanup_task = asyncio.create_task(archive_cleanup_worker())
+            logger.info("Stream Archiver and cleanup worker started")
+        else:
+            logger.info("Stream Archiver disabled by configuration (archive_enabled=false)")
     except Exception as e:
         logger.error(f"Failed to start Stream Archiver: {e}")
         cleanup_task = None
+
+    # ─── Start Icecast Audience Telemetry Worker ───────────────────
+    icecast_stats_task = None
+    try:
+        from app.services.icecast_stats import icecast_stats_worker
+        icecast_stats_task = asyncio.create_task(icecast_stats_worker(interval_sec=60))
+        logger.info("Icecast Audience Telemetry worker started")
+    except Exception as e:
+        logger.error(f"Failed to start Icecast Telemetry worker: {e}")
 
     # ─── Start Playback Logger ─────────────────────────────────────
     try:
@@ -270,8 +316,22 @@ async def lifespan(app: FastAPI):
     # Shutdown
     logger.info("Shutting down Cloud Radio ALOM...")
     
-    # Cancel worker
+    # Cancel worker & telemetry tasks
     worker_task.cancel()
+    if icecast_stats_task:
+        icecast_stats_task.cancel()
+        try:
+            await icecast_stats_task
+        except asyncio.CancelledError:
+            pass
+
+    # Stop Royalty Logger
+    try:
+        from app.services.royalty_logger import get_royalty_logger
+        await get_royalty_logger().stop()
+        logger.info("Royalty Logger stopped")
+    except Exception as e:
+        logger.error(f"Error stopping Royalty Logger: {e}")
     
     # Stop Stream Archiver
     try:
@@ -324,25 +384,33 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS - allow frontend dev server
+# CORS - explicit origins via ALLOWED_ORIGINS env var
+_raw_origins = os.getenv(
+    "ALLOWED_ORIGINS",
+    "http://localhost:3000,http://127.0.0.1:3000,http://frontend:3000",
+)
+_allowed_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=".*",
+    allow_origins=_allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Public health/status endpoints (must be registered before authenticated api_router)
-@app.get("/api/status")
+# Public health endpoint (must be registered before authenticated api_router)
 @app.get("/api/health")
-async def api_status():
+async def api_health():
     """Health check endpoint for Docker healthcheck and monitoring."""
     return {"status": "ok", "service": "Cloud Radio ALOM"}
 
 
 # Include REST API routes
+from app.api.routes import public_router as public_api_router
+app.include_router(public_api_router)
 app.include_router(api_router)
+app.include_router(broadcast_pro_router)
 app.include_router(library_router)
 app.include_router(fx_router)
 app.include_router(settings_router)
@@ -357,6 +425,7 @@ app.include_router(voicetrack_router, prefix="/api/voicetrack", tags=["voicetrac
 app.include_router(rss_router)
 app.include_router(ads_router)
 app.include_router(metadata_router)
+app.include_router(metrics_router)
 
 # WebSocket endpoints
 app.add_websocket_route("/ws/status", websocket_endpoint)

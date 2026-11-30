@@ -14,7 +14,7 @@ from app.database import get_session
 from app.services import playlist_service
 from app.engine.radio_engine import get_engine
 from app.services.redis_queue import get_queue as get_redis_queue
-from app.auth.deps import get_current_user
+from app.auth.deps import get_current_user, require_permission, PERM_MANAGE_PLAYLISTS, PERM_EDIT_QUEUE
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,7 @@ router = APIRouter(
 
 # ─── Playlist CRUD ───────────────────────────────────────────────────────
 
-@router.post("")
+@router.post("", dependencies=[Depends(require_permission(PERM_MANAGE_PLAYLISTS))])
 async def create_playlist(
     name: str,
     description: str = "",
@@ -68,7 +68,7 @@ async def get_playlist(
     return playlist
 
 
-@router.put("/{playlist_id}")
+@router.put("/{playlist_id}", dependencies=[Depends(require_permission(PERM_MANAGE_PLAYLISTS))])
 async def update_playlist(
     playlist_id: str,
     name: Optional[str] = None,
@@ -85,7 +85,7 @@ async def update_playlist(
     return playlist
 
 
-@router.delete("/{playlist_id}")
+@router.delete("/{playlist_id}", dependencies=[Depends(require_permission(PERM_MANAGE_PLAYLISTS))])
 async def delete_playlist(
     playlist_id: str,
     session: AsyncSession = Depends(get_session),
@@ -113,7 +113,7 @@ async def get_playlist_tracks(
     return {"tracks": tracks, "total": len(tracks)}
 
 
-@router.post("/{playlist_id}/tracks")
+@router.post("/{playlist_id}/tracks", dependencies=[Depends(require_permission(PERM_MANAGE_PLAYLISTS))])
 async def add_track_to_playlist(
     playlist_id: str,
     filename: str,
@@ -134,7 +134,7 @@ async def add_track_to_playlist(
     return track
 
 
-@router.delete("/{playlist_id}/tracks/{track_id}")
+@router.delete("/{playlist_id}/tracks/{track_id}", dependencies=[Depends(require_permission(PERM_MANAGE_PLAYLISTS))])
 async def remove_track_from_playlist(
     playlist_id: str,
     track_id: str,
@@ -149,7 +149,7 @@ async def remove_track_from_playlist(
     return {"status": "ok", "removed_id": track_id}
 
 
-@router.post("/{playlist_id}/reorder")
+@router.post("/{playlist_id}/reorder", dependencies=[Depends(require_permission(PERM_MANAGE_PLAYLISTS))])
 async def reorder_playlist_tracks(
     playlist_id: str,
     track_ids: List[str],
@@ -210,7 +210,7 @@ async def _get_combined_queue():
 
 # ─── Queue Operations ───────────────────────────────────────────────────
 
-@router.post("/{playlist_id}/load-to-queue")
+@router.post("/{playlist_id}/load-to-queue", dependencies=[Depends(require_permission(PERM_EDIT_QUEUE))])
 async def load_playlist_to_queue(
     playlist_id: str,
     clear_existing: bool = True,
@@ -226,6 +226,11 @@ async def load_playlist_to_queue(
             engine = get_engine()
             if not engine.get_status().is_playing:
                 engine.play()
+            if clear_existing:
+                from app.redis_client import get_redis
+                redis = get_redis()
+                if redis:
+                    await redis.set("active_playlist_id", playlist_id)
         return {
             "status": "ok",
             "loaded": result.get("loaded_count", 0),
@@ -239,7 +244,7 @@ async def load_playlist_to_queue(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/{playlist_id}/append-queue")
+@router.post("/{playlist_id}/append-queue", dependencies=[Depends(require_permission(PERM_MANAGE_PLAYLISTS))])
 async def append_queue_to_playlist(
     playlist_id: str,
     session: AsyncSession = Depends(get_session),
@@ -252,6 +257,10 @@ async def append_queue_to_playlist(
         )
         if not playlist:
             raise HTTPException(status_code=404, detail="Playlist not found")
+        from app.redis_client import get_redis
+        redis = get_redis()
+        if redis:
+            await redis.set("active_playlist_id", playlist_id)
         return playlist
     except HTTPException:
         raise
@@ -260,7 +269,7 @@ async def append_queue_to_playlist(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/{playlist_id}/replace-with-queue")
+@router.post("/{playlist_id}/replace-with-queue", dependencies=[Depends(require_permission(PERM_MANAGE_PLAYLISTS))])
 async def replace_queue_in_playlist(
     playlist_id: str,
     session: AsyncSession = Depends(get_session),
@@ -273,6 +282,10 @@ async def replace_queue_in_playlist(
         )
         if not playlist:
             raise HTTPException(status_code=404, detail="Playlist not found")
+        from app.redis_client import get_redis
+        redis = get_redis()
+        if redis:
+            await redis.set("active_playlist_id", playlist_id)
         return playlist
     except HTTPException:
         raise
@@ -281,7 +294,7 @@ async def replace_queue_in_playlist(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/save-queue")
+@router.post("/save-queue", dependencies=[Depends(require_permission(PERM_MANAGE_PLAYLISTS))])
 async def save_queue_as_playlist(
     name: str,
     description: str = "",
@@ -293,6 +306,10 @@ async def save_queue_as_playlist(
         playlist = await playlist_service.save_current_queue_as_playlist(
             session, name=name, description=description, tracks=tracks
         )
+        from app.redis_client import get_redis
+        redis = get_redis()
+        if redis and playlist:
+            await redis.set("active_playlist_id", playlist["id"] if isinstance(playlist, dict) else playlist.id)
         return playlist
     except Exception as e:
         logger.error(f"Error saving queue as playlist: {e}")

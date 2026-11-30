@@ -39,7 +39,7 @@ class AdSpot(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     campaign_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("ad_campaigns.id", ondelete="CASCADE"), nullable=False
+        String(36), ForeignKey("ad_campaigns.id", ondelete="CASCADE"), nullable=False, index=True
     )
     title: Mapped[str] = mapped_column(String(256), nullable=False)
     filepath: Mapped[str] = mapped_column(String(1024), nullable=False)

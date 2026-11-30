@@ -172,61 +172,26 @@ class DTMFDetector:
 
     def _goertzel_batch(self, samples: np.ndarray) -> Tuple[List[float], List[float]]:
         """
-        Calcula las magnitudes Goertzel para todas las 8 frecuencias DTMF
-        en una sola pasada optimizada.
-
-        En lugar de llamar _goertzel_magnitude 8 veces (lo que requeriría
-        8 pasadas completas sobre los datos), procesamos todas las frecuencias
-        simultáneamente sample por sample para mejor localidad de caché.
-
-        Args:
-            samples: Array numpy 1D de samples (float32)
-
-        Returns:
-            (magnitudes_low, magnitudes_high): Tupla con listas de magnitudes
+        Vectorized Goertzel magnitudes for all 8 DTMF frequencies using scipy.signal.lfilter.
+        Runs in C instead of pure-Python sample loops.
         """
-        n_low = len(LOW_FREQUENCIES)
-        n_high = len(HIGH_FREQUENCIES)
+        from scipy.signal import lfilter
 
-        # Inicializar estados para todas las frecuencias
-        # Cada frecuencia tiene 2 variables de estado (Q1, Q2)
-        q1_low = [0.0] * n_low
-        q2_low = [0.0] * n_low
-        q1_high = [0.0] * n_high
-        q2_high = [0.0] * n_high
+        if len(samples) < 2:
+            return [0.0] * len(LOW_FREQUENCIES), [0.0] * len(HIGH_FREQUENCIES)
 
-        # Fase de recurrencia: procesar todos los samples para todas las frecuencias
-        for sample in samples:
-            for i in range(n_low):
-                q0 = self._coeffs_low[i] * q1_low[i] - q2_low[i] + sample
-                q2_low[i] = q1_low[i]
-                q1_low[i] = q0
+        x = np.asarray(samples, dtype=np.float64)
 
-            for i in range(n_high):
-                q0 = self._coeffs_high[i] * q1_high[i] - q2_high[i] + sample
-                q2_high[i] = q1_high[i]
-                q1_high[i] = q0
+        def _mags(coeffs: List[float]) -> List[float]:
+            mags: List[float] = []
+            for c in coeffs:
+                y = lfilter([1.0], [1.0, -c, 1.0], x)
+                q1 = float(y[-1])
+                q2 = float(y[-2])
+                mags.append(q1 * q1 + q2 * q2 - q1 * q2 * c)
+            return mags
 
-        # Calcular magnitudes al cuadrado
-        magnitudes_low = []
-        for i in range(n_low):
-            mag_sq = (
-                q1_low[i] * q1_low[i]
-                + q2_low[i] * q2_low[i]
-                - q1_low[i] * q2_low[i] * self._coeffs_low[i]
-            )
-            magnitudes_low.append(mag_sq)
-
-        magnitudes_high = []
-        for i in range(n_high):
-            mag_sq = (
-                q1_high[i] * q1_high[i]
-                + q2_high[i] * q2_high[i]
-                - q1_high[i] * q2_high[i] * self._coeffs_high[i]
-            )
-            magnitudes_high.append(mag_sq)
-
-        return magnitudes_low, magnitudes_high
+        return _mags(self._coeffs_low), _mags(self._coeffs_high)
 
     # ─── Detección de Dígitos ────────────────────────────────────────────
 
@@ -356,10 +321,15 @@ class DTMFDetector:
                     self._current_digit_frames = 0
                     return self._last_emitted_digit
 
+            # Si hubo suficiente silencio entre dígitos, permitir repetir el mismo dígito (ej. *44#)
+            if self._silence_frames >= self.inter_digit_gap_frames:
+                self._last_emitted_digit = None
+
             # Si el silencio es muy largo, resetear estado
             if self._silence_frames > self.inter_digit_gap_frames * 3:
                 self._current_digit = None
                 self._current_digit_frames = 0
+                self._last_emitted_digit = None
 
         return None
 

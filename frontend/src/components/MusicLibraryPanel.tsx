@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { HookEditorPanel } from './HookEditorPanel';
+import { useI18n } from '@/lib/I18nContext';
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -102,6 +103,7 @@ interface Props {
 }
 
 export function MusicLibraryPanel({ onAddToQueue }: Props) {
+  const { dict, t } = useI18n();
   // Search & pagination
   const [query, setQuery] = useState('');
   const [artistFilter, setArtistFilter] = useState('');
@@ -163,35 +165,87 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
   // ─── Hook Editor state ──────────────────────────────────────────────
 
   const [editingHookTrack, setEditingHookTrack] = useState<MusicTrack | null>(null);
-  const [pflTrackId, setPflTrackId] = useState<string | null>(null);
-  const [pflAudio, setPflAudio] = useState<HTMLAudioElement | null>(null);
+  const pflAudioRef = useRef<HTMLAudioElement | null>(null);
+  const pflAbortRef = useRef<AbortController | null>(null);
+  const pflBlobUrlRef = useRef<string | null>(null);
+  const [pflTrack, setPflTrack] = useState<MusicTrack | null>(null);
+  const [pflLoadingId, setPflLoadingId] = useState<string | null>(null);
+  const [pflTime, setPflTime] = useState(0);
+  const [pflDuration, setPflDuration] = useState(0);
+  const [pflVolume, setPflVolume] = useState(0.85);
+
+  const stopPfl = useCallback(() => {
+    if (pflAbortRef.current) {
+      pflAbortRef.current.abort();
+      pflAbortRef.current = null;
+    }
+    if (pflAudioRef.current) {
+      pflAudioRef.current.pause();
+      pflAudioRef.current.src = '';
+      pflAudioRef.current = null;
+    }
+    if (pflBlobUrlRef.current) {
+      URL.revokeObjectURL(pflBlobUrlRef.current);
+      pflBlobUrlRef.current = null;
+    }
+    setPflTrack(null);
+    setPflLoadingId(null);
+    setPflTime(0);
+    setPflDuration(0);
+  }, []);
+
+  useEffect(() => {
+    return () => stopPfl();
+  }, [stopPfl]);
 
   const handleTogglePfl = async (e: React.MouseEvent, track: MusicTrack) => {
     e.stopPropagation();
-    if (pflAudio) {
-      pflAudio.pause();
-      if (pflAudio.src.startsWith('blob:')) URL.revokeObjectURL(pflAudio.src);
-      setPflAudio(null);
-      if (pflTrackId === track.id) {
-        setPflTrackId(null);
+    if (pflTrack?.id === track.id || pflLoadingId === track.id) {
+      stopPfl();
+      return;
+    }
+
+    stopPfl();
+    const controller = new AbortController();
+    pflAbortRef.current = controller;
+    setPflLoadingId(track.id);
+
+    try {
+      const res = await fetch(`${API_BASE}/api/library/tracks/${track.id}/pfl`, {
+        signal: controller.signal,
+      });
+      if (!res.ok || controller.signal.aborted) {
+        if (!controller.signal.aborted) stopPfl();
         return;
       }
-    }
-    try {
-      const res = await fetch(`${API_BASE}/api/library/tracks/${track.id}/pfl`);
-      if (!res.ok) return;
       const blob = await res.blob();
+      if (controller.signal.aborted) return;
+
       const url = URL.createObjectURL(blob);
+      pflBlobUrlRef.current = url;
       const audio = new Audio(url);
+      audio.volume = pflVolume;
+      audio.onloadedmetadata = () => {
+        setPflDuration(Number.isFinite(audio.duration) ? audio.duration : track.duration || 0);
+      };
+      audio.ontimeupdate = () => setPflTime(audio.currentTime);
+      audio.onended = () => stopPfl();
+
       if (track.cue_in_ms && track.cue_in_ms > 0) {
         audio.currentTime = track.cue_in_ms / 1000;
       }
-      audio.onended = () => setPflTrackId(null);
+      pflAudioRef.current = audio;
       await audio.play();
-      setPflAudio(audio);
-      setPflTrackId(track.id);
-    } catch {
-      setPflTrackId(null);
+      if (controller.signal.aborted) {
+        stopPfl();
+        return;
+      }
+      setPflLoadingId(null);
+      setPflTrack(track);
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        stopPfl();
+      }
     }
   };
 
@@ -232,22 +286,50 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
     onAddToQueue(track.filepath);
   };
 
-  const handleAddAllResults = () => {
-    tracks.forEach(track => onAddToQueue(track.filepath));
+  const handleAddAllResults = async () => {
+    const filenames = tracks.map(t => t.filepath);
+    if (filenames.length === 0) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/queue/batch-add`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filenames }),
+      });
+      if (!res.ok) {
+        tracks.forEach(track => onAddToQueue(track.filepath));
+      }
+    } catch {
+      tracks.forEach(track => onAddToQueue(track.filepath));
+    }
   };
 
-  const handleAddSelected = () => {
-    tracks.forEach(track => {
-      if (selectedIds.has(track.id)) {
-        onAddToQueue(track.filepath);
+  const handleAddSelected = async () => {
+    const filenames = tracks.filter(t => selectedIds.has(t.id)).map(t => t.filepath);
+    if (filenames.length === 0) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/queue/batch-add`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filenames }),
+      });
+      if (!res.ok) {
+        filenames.forEach(fn => onAddToQueue(fn));
       }
-    });
+    } catch {
+      filenames.forEach(fn => onAddToQueue(fn));
+    }
     setSelectedIds(new Set());
   };
+
+  const isInitialSearchMountRef = useRef(true);
 
   // ─── Search debounce ────────────────────────────────────────────────
 
   useEffect(() => {
+    if (isInitialSearchMountRef.current) {
+      isInitialSearchMountRef.current = false;
+      return;
+    }
     if (searchTimerRef.current) {
       clearTimeout(searchTimerRef.current);
     }
@@ -293,15 +375,15 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
     <div className="panel h-full flex flex-col">
       {/* Header */}
       <div className="panel-header flex items-center justify-between">
-        <span>📚 MUSIC LIBRARY</span>
+        <span>📚 {dict.libraryPanel.title}</span>
         <div className="flex items-center gap-2">
           <span className="text-xs font-normal text-studio-text-dim">
-            {total} tracks
+            {dict.libraryPanel.tracksCount.replace('{count}', String(total))}
           </span>
           <button
             onClick={() => { setShowStats(!showStats); if (!showStats) fetchStats(); }}
             className="text-xs px-2 py-0.5 rounded bg-studio-surface-2 hover:bg-studio-surface-3 text-studio-text-dim hover:text-studio-text transition-colors"
-            title="Library Statistics"
+            title={dict.libraryPanel.statsTitle}
           >
             📊
           </button>
@@ -358,7 +440,7 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search by artist, title, filename..."
+              placeholder={dict.libraryPanel.searchPlaceholder}
               className="w-full pl-8 pr-2 py-1.5 text-xs rounded bg-studio-surface-2 border border-studio-border
                          text-studio-text placeholder-studio-text-dim/50
                          focus:outline-none focus:border-studio-accent focus:ring-1 focus:ring-studio-accent/30"
@@ -373,7 +455,7 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
             className="flex-1 text-xs px-2 py-1.5 rounded bg-studio-surface-2 border border-studio-border
                        text-studio-text focus:outline-none focus:border-studio-accent"
           >
-            <option value="">All Artists</option>
+            <option value="">{dict.libraryPanel.allArtists}</option>
             {Array.from(new Set(tracks.map(t => t.artist).filter(Boolean))).slice(0, 20).map(a => (
               <option key={a} value={a}>{a}</option>
             ))}
@@ -384,7 +466,7 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
             className="flex-1 text-xs px-2 py-1.5 rounded bg-studio-surface-2 border border-studio-border
                        text-studio-text focus:outline-none focus:border-studio-accent"
           >
-            <option value="">All Genres</option>
+            <option value="">{dict.libraryPanel.allGenres}</option>
             {Array.from(new Set(tracks.map(t => t.genre).filter(Boolean))).slice(0, 15).map(g => (
               <option key={g} value={g}>{g}</option>
             ))}
@@ -398,18 +480,18 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
           <button
             onClick={handleAddAllResults}
             className="text-xs px-2.5 py-1 rounded bg-studio-accent/15 text-studio-accent hover:bg-studio-accent/25 transition-colors"
-            title="Add all tracks from current page to playlist"
+            title={dict.libraryPanel.addAllResults.replace('{count}', String(tracks.length))}
           >
-            ⊕ Add All Results ({tracks.length})
+            ⊕ {dict.libraryPanel.addAllResults.replace('{count}', String(tracks.length))}
           </button>
           {selectedIds.size > 0 && (
             <>
               <button
                 onClick={handleAddSelected}
                 className="text-xs px-2.5 py-1 rounded bg-studio-accent text-white hover:bg-studio-accent-hover transition-colors"
-                title="Add selected tracks to playlist"
+                title={dict.libraryPanel.addSelected.replace('{count}', String(selectedIds.size))}
               >
-                ✓ Add Selected ({selectedIds.size})
+                ✓ {dict.libraryPanel.addSelected.replace('{count}', String(selectedIds.size))}
               </button>
               <button
                 onClick={async () => {
@@ -419,10 +501,10 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
                     body: JSON.stringify({ track_ids: Array.from(selectedIds) }),
                   });
                 }}
-                className="text-xs px-2.5 py-1 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/30 transition-colors"
-                title="Run Auto-Trim on selected tracks"
+                className="text-xs px-2.5 py-1 rounded bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/30 transition-colors"
+                title={dict.libraryPanel.batchAutoTrim}
               >
-                ✂️ Batch Auto-Trim
+                ✂️ {dict.libraryPanel.batchAutoTrim}
               </button>
             </>
           )}
@@ -443,14 +525,14 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
           <div className="flex items-center justify-center h-full">
             <div className="flex flex-col items-center gap-2 text-studio-text-dim">
               <div className="w-6 h-6 border-2 border-studio-accent/30 border-t-studio-accent rounded-full animate-spin" />
-              <span className="text-xs">Loading tracks...</span>
+              <span className="text-xs">{dict.libraryPanel.loading}</span>
             </div>
           </div>
         ) : tracks.length === 0 ? (
           <div className="flex items-center justify-center h-full text-studio-text-dim text-sm">
             <div className="text-center">
-              <p className="mb-1">No tracks found</p>
-              <p className="text-xs">Click "Scan /musica" to import your music library</p>
+              <p className="mb-1">{dict.libraryPanel.noTracks}</p>
+              <p className="text-xs">{dict.libraryPanel.noTracksHint}</p>
             </div>
           </div>
         ) : (
@@ -467,15 +549,15 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
                 />
               </div>
               <div className="w-6 shrink-0 text-center">#</div>
-              <div className="flex-1 min-w-0">Title</div>
-              <div className="w-28 shrink-0 hidden sm:block">Artist</div>
-              <div className="w-20 shrink-0 hidden md:block">Album</div>
-              <div className="w-14 shrink-0 hidden lg:block text-center">Genre</div>
-              <div className="w-14 shrink-0 text-right">Time</div>
+              <div className="flex-1 min-w-0">{dict.libraryPanel.colTitle}</div>
+              <div className="w-28 shrink-0 hidden sm:block">{dict.libraryPanel.colArtist}</div>
+              <div className="w-20 shrink-0 hidden md:block">{dict.libraryPanel.colAlbum}</div>
+              <div className="w-14 shrink-0 hidden lg:block text-center">{dict.libraryPanel.colGenre}</div>
+              <div className="w-14 shrink-0 text-right">{dict.libraryPanel.colTime}</div>
               <div className="w-8 shrink-0" />
             </div>
 
-              {/* Track Rows */}
+            {/* Track Rows */}
             {tracks.map((track, index) => (
               <div
                 key={track.id}
@@ -487,9 +569,8 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
                   // Generate waveform in background when dragged
                   fetch(`${API_BASE}/api/library/tracks/${track.id}/waveform`, { method: 'POST' }).catch(err => console.error('[Library] Waveform generation failed:', err));
                 }}
-                className={`flex items-center gap-2 px-3 py-1.5 transition-colors group cursor-pointer ${
-                  selectedIds.has(track.id) ? 'bg-studio-accent/10' : 'hover:bg-studio-surface-2'
-                }`}
+                className={`flex items-center gap-2 px-3 py-1.5 transition-colors group cursor-pointer ${selectedIds.has(track.id) ? 'bg-studio-accent/10' : 'hover:bg-studio-surface-2'
+                  }`}
               >
                 {/* Checkbox */}
                 <div className="w-5 shrink-0 flex items-center justify-center">
@@ -540,22 +621,22 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
                 {/* PFL Pre-Listen Button */}
                 <button
                   onClick={(e) => handleTogglePfl(e, track)}
-                  className={`w-7 shrink-0 flex items-center justify-center transition-all ${
-                    pflTrackId === track.id
-                      ? 'opacity-100 text-amber-400'
-                      : 'opacity-0 group-hover:opacity-100 text-studio-text-dim hover:text-amber-400'
-                  }`}
-                  title="Pre-escucha local (PFL)"
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className={`w-7 shrink-0 flex items-center justify-center transition-all ${pflTrack?.id === track.id || pflLoadingId === track.id
+                    ? 'opacity-100 text-amber-400'
+                    : 'sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 text-studio-text-dim hover:text-amber-400'
+                    }`}
+                  title={dict.libraryPanel.preListen}
                 >
-                  {pflTrackId === track.id ? '⏹' : '🎧'}
+                  {pflLoadingId === track.id ? '⏳' : pflTrack?.id === track.id ? '⏹' : '🎧'}
                 </button>
 
                 {/* Hook Editor Button */}
                 <button
                   onClick={(e) => { e.stopPropagation(); setEditingHookTrack(track); }}
-                  className="w-7 shrink-0 flex items-center justify-center opacity-0 group-hover:opacity-100
+                  className="w-7 shrink-0 flex items-center justify-center sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100
                              text-studio-text-dim hover:text-green-400 transition-all"
-                  title="Editar puntos de gancho (Hook)"
+                  title={dict.libraryPanel.cuePoints}
                 >
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M10.5 6h9.5" />
@@ -572,7 +653,7 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
                   onClick={() => handleAddToQueue(track)}
                   className="w-8 shrink-0 flex items-center justify-center opacity-0 group-hover:opacity-100
                              text-studio-accent hover:text-studio-accent-hover transition-all"
-                  title="Add to queue"
+                  title={dict.libraryPanel.addToQueue}
                 >
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M12 5v14M5 12h14" />
@@ -584,11 +665,73 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
         )}
       </div>
 
+      {/* Persistent PFL Local Monitor Bar */}
+      {(pflTrack || pflLoadingId) && (
+        <div
+          data-testid="pfl-control-bar"
+          className="flex flex-wrap items-center gap-3 px-3 py-2 border-t border-amber-500/40 bg-amber-500/10 text-xs shrink-0"
+        >
+          <span className="font-semibold text-amber-400 shrink-0">
+            🎧 {dict.libraryPanel.pflBadge}
+          </span>
+          <span className="text-studio-text truncate flex-1 min-w-[120px]">
+            {pflLoadingId && !pflTrack ? dict.libraryPanel.pflLoading : `${pflTrack?.artist ? pflTrack.artist + ' — ' : ''}${pflTrack?.title || pflTrack?.filename || ''}`}
+          </span>
+          {pflTrack && (
+            <>
+              <input
+                type="range"
+                min={0}
+                max={pflDuration || pflTrack.duration || 1}
+                step={0.5}
+                value={pflTime}
+                onChange={(e) => {
+                  const t = parseFloat(e.target.value);
+                  setPflTime(t);
+                  if (pflAudioRef.current) pflAudioRef.current.currentTime = t;
+                }}
+                className="w-24 accent-amber-400"
+                title={dict.libraryPanel.pflSeek}
+              />
+              <span className="font-mono text-[10px] text-studio-text-dim shrink-0">
+                {formatDuration(pflTime)} / {formatDuration(pflDuration || pflTrack.duration)}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={pflVolume}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  setPflVolume(v);
+                  if (pflAudioRef.current) pflAudioRef.current.volume = v;
+                }}
+                className="w-16 accent-amber-400"
+                title={dict.libraryPanel.pflVolume}
+              />
+            </>
+          )}
+          <button
+            type="button"
+            data-testid="pfl-stop-btn"
+            onClick={stopPfl}
+            className="px-2.5 py-1 rounded bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 font-semibold shrink-0"
+          >
+            ⏹ {dict.libraryPanel.pflStop}
+          </button>
+        </div>
+      )}
+
       {/* Pagination Footer */}
       {total > 0 && (
         <div className="flex items-center justify-between px-3 py-2 border-t border-studio-border bg-studio-surface">
           <div className="text-[10px] text-studio-text-dim">
-            Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}
+            {t(dict.libraryPanel.showingRange, {
+              start: (page - 1) * pageSize + 1,
+              end: Math.min(page * pageSize, total),
+              total,
+            })}
           </div>
           <div className="flex items-center gap-1">
             <button

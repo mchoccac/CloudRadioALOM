@@ -54,9 +54,10 @@ async def dispatch_webhook(
 
     headers = {"User-Agent": "CloudRadioALOM-MetadataDispatcher/1.0"}
     if fmt == "xml":
+        from xml.sax.saxutils import escape as _xml_escape
         body = (
-            f"<nowplaying><artist>{payload.get('artist', '')}</artist>"
-            f"<title>{payload.get('title', '')}</title></nowplaying>"
+            f"<nowplaying><artist>{_xml_escape(str(payload.get('artist', '')))}</artist>"
+            f"<title>{_xml_escape(str(payload.get('title', '')))}</title></nowplaying>"
         )
         headers["Content-Type"] = "application/xml"
     elif fmt == "txt":
@@ -77,3 +78,71 @@ async def dispatch_webhook(
             if attempt < retries:
                 await asyncio.sleep(0.5 * (attempt + 1))
     return False
+
+
+async def dispatch_tunein_air(
+    partner_id: str,
+    partner_key: str,
+    station_id: str,
+    artist: str,
+    title: str,
+) -> bool:
+    """Send Now Playing metadata to TuneIn AIR API."""
+    if not (partner_id and partner_key and station_id):
+        return False
+    params = {
+        "partnerId": partner_id,
+        "partnerKey": partner_key,
+        "id": station_id,
+        "title": title,
+        "artist": artist,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get("https://air.radiotime.com/Playing.ashx", params=params)
+            return resp.status_code < 400
+    except Exception as e:
+        logger.debug(f"TuneIn AIR dispatch failed: {e}")
+        return False
+
+
+async def dispatch_rds_text(
+    host: str,
+    port: int,
+    text: str,
+    protocol: str = "tcp",
+) -> bool:
+    """Send RadioText (RT=) payload asynchronously to an RDS/RBDS encoder over TCP or UDP."""
+    if not host or port <= 0:
+        return False
+    payload = f"RT={text[:64]}\r\n".encode("utf-8", errors="replace")
+    proto = protocol.lower()
+    try:
+        if proto == "udp":
+            loop = asyncio.get_running_loop()
+
+            class _UDPProto(asyncio.DatagramProtocol):
+                pass
+
+            transport, _ = await asyncio.wait_for(
+                loop.create_datagram_endpoint(_UDPProto, remote_addr=(host, port)),
+                timeout=3.0,
+            )
+            try:
+                transport.sendto(payload)
+            finally:
+                transport.close()
+            return True
+
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port),
+            timeout=3.0,
+        )
+        writer.write(payload)
+        await asyncio.wait_for(writer.drain(), timeout=2.0)
+        writer.close()
+        await writer.wait_closed()
+        return True
+    except Exception as e:
+        logger.debug(f"RDS dispatch failed ({proto}://{host}:{port}): {e}")
+        return False

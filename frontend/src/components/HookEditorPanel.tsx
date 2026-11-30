@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import { useI18n } from '../lib/I18nContext';
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -78,6 +79,7 @@ interface Props {
 // ─── Component ──────────────────────────────────────────────────────────
 
 export function HookEditorPanel({ track, onClose, onSaved }: Props) {
+  const { dict } = useI18n();
   // ─── State ─────────────────────────────────────────────────────────
   const [hookIn, setHookIn] = useState<string>(
     track.hook_in != null ? String(track.hook_in) : ''
@@ -123,17 +125,17 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
     if (hookIn === '' && hookOut === '') return null; // Both empty = valid (will clear hooks)
 
     if (hookIn !== '') {
-      if (isNaN(hookInNum!) || hookInNum! < 0) return 'hook_in debe ser ≥ 0';
-      if (hookInNum! > track.duration) return 'hook_in no puede exceder la duración total';
+      if (isNaN(hookInNum!) || hookInNum! < 0) return 'hook_in >= 0';
+      if (hookInNum! > track.duration) return 'hook_in <= duration';
     }
 
     if (hookOut !== '') {
-      if (isNaN(hookOutNum!) || hookOutNum! < 0) return 'hook_out debe ser ≥ 0';
-      if (hookOutNum! > track.duration) return 'hook_out no puede exceder la duración total';
+      if (isNaN(hookOutNum!) || hookOutNum! < 0) return 'hook_out >= 0';
+      if (hookOutNum! > track.duration) return 'hook_out <= duration';
     }
 
     if (hookIn !== '' && hookOut !== '') {
-      if (hookInNum! >= hookOutNum!) return 'hook_in debe ser menor que hook_out';
+      if (hookInNum! >= hookOutNum!) return 'hook_in < hook_out';
     }
 
     return null;
@@ -273,6 +275,21 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
 
   // ─── Waveform preview helpers ──────────────────────────────────────
 
+  const [activeMarker, setActiveMarker] = useState<'hook_in' | 'hook_out' | 'cue_in' | 'intro' | 'mix_out' | 'cue_out'>('cue_in');
+
+  const handleWaveformClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!track.duration || track.duration <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const sec = (pct * track.duration).toFixed(1);
+    if (activeMarker === 'hook_in') setHookIn(sec);
+    else if (activeMarker === 'hook_out') setHookOut(sec);
+    else if (activeMarker === 'cue_in') setCueInSec(sec);
+    else if (activeMarker === 'intro') setIntroSec(sec);
+    else if (activeMarker === 'mix_out') setMixOutSec(sec);
+    else if (activeMarker === 'cue_out') setCueOutSec(sec);
+  };
+
   const defaultHookIn = track.duration / 3; // Primer tercio
   const previewHookIn = hookInNum ?? defaultHookIn;
   const previewHookOut = hookOutNum ?? (hookInNum != null ? hookInNum + 10 : defaultHookIn + 10);
@@ -289,16 +306,16 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
           <div className="flex items-center gap-3">
             <span className="text-xl">🎯</span>
             <div>
-              <h3 className="text-sm font-semibold text-white">Hook Editor</h3>
+              <h3 className="text-sm font-semibold text-studio-text">{dict.hookEditor.title}</h3>
               <p className="text-[10px] text-studio-text-dim">
-                Editar puntos de gancho para teasers automáticos
+                {dict.hookEditor.subtitle}
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="text-studio-text-dim hover:text-white transition-colors p-1 rounded hover:bg-studio-surface-2"
-            title="Cerrar"
+            className="text-studio-text-dim hover:text-studio-text transition-colors p-1 rounded hover:bg-studio-surface-2"
+            title={dict.common.close}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M18 6L6 18M6 6l12 12" />
@@ -318,7 +335,7 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
               </div>
             </div>
             <div className="text-right shrink-0">
-              <div className="text-studio-text-dim">Duración</div>
+              <div className="text-studio-text-dim">{dict.hookEditor.duration}</div>
               <div className="text-studio-accent font-mono font-medium">
                 {formatDurationFull(track.duration)}
               </div>
@@ -326,12 +343,34 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
           </div>
         </div>
 
-        {/* Waveform Preview */}
+        {/* Interactive Track Tool Waveform */}
         <div className="px-5 py-3 border-b border-studio-border">
-          <div className="text-[10px] text-studio-text-dim mb-2 uppercase tracking-wider font-semibold">
-            Vista previa del gancho
+          <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+            <span className="text-[10px] text-studio-text-dim uppercase tracking-wider font-semibold">
+              {dict.hookEditor.previewTitle}
+            </span>
+            <div className="flex items-center gap-1 flex-wrap">
+              {(['cue_in', 'intro', 'mix_out', 'cue_out', 'hook_in', 'hook_out'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setActiveMarker(m)}
+                  className={`text-[10px] px-1.5 py-0.5 rounded font-mono transition-colors ${activeMarker === m
+                    ? 'bg-studio-accent text-white'
+                    : 'bg-studio-surface-2 text-studio-text-dim hover:text-studio-text'
+                    }`}
+                >
+                  {m.replace('_', ' ')}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="relative h-12 bg-studio-bg rounded overflow-hidden">
+          <div
+            data-testid="track-tool-waveform"
+            onClick={handleWaveformClick}
+            className="relative h-14 bg-studio-bg rounded overflow-hidden cursor-crosshair"
+            title="Click waveform to place active marker"
+          >
             {/* Waveform bars or solid bar */}
             {loadingWaveform ? (
               <div className="absolute inset-0 flex items-center justify-center">
@@ -409,7 +448,7 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
           <div>
             <label className="block text-xs font-medium text-studio-text mb-1.5">
               <span className="inline-block w-2 h-2 rounded-full bg-green-400 mr-1.5" />
-              hook_in — Inicio del gancho (segundos)
+              {dict.hookEditor.hookInLabel}
             </label>
             <input
               type="number"
@@ -418,7 +457,7 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
               max={track.duration}
               value={hookIn}
               onChange={(e) => setHookIn(e.target.value)}
-              placeholder={`Ej: ${defaultHookIn.toFixed(1)} (por defecto: primer tercio)`}
+              placeholder={defaultHookIn.toFixed(1)}
               className="w-full px-3 py-2 text-sm rounded bg-studio-bg border border-studio-border
                          text-studio-text placeholder-studio-text-dim/40
                          focus:outline-none focus:border-studio-accent focus:ring-1 focus:ring-studio-accent/30
@@ -426,7 +465,7 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
             />
             {hookIn !== '' && hookInNum != null && !isNaN(hookInNum) && (
               <p className="text-[10px] text-studio-text-dim mt-1">
-                Posición: {formatDuration(hookInNum)} / {formatDurationFull(track.duration)}
+                {dict.hookEditor.position} {formatDuration(hookInNum)} / {formatDurationFull(track.duration)}
               </p>
             )}
           </div>
@@ -435,7 +474,7 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
           <div>
             <label className="block text-xs font-medium text-studio-text mb-1.5">
               <span className="inline-block w-2 h-2 rounded-full bg-red-400 mr-1.5" />
-              hook_out — Final del gancho (segundos)
+              {dict.hookEditor.hookOutLabel}
             </label>
             <input
               type="number"
@@ -444,7 +483,7 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
               max={track.duration}
               value={hookOut}
               onChange={(e) => setHookOut(e.target.value)}
-              placeholder={`Ej: ${(defaultHookIn + 10).toFixed(1)} (por defecto: +10s)`}
+              placeholder={(defaultHookIn + 10).toFixed(1)}
               className="w-full px-3 py-2 text-sm rounded bg-studio-bg border border-studio-border
                          text-studio-text placeholder-studio-text-dim/40
                          focus:outline-none focus:border-studio-accent focus:ring-1 focus:ring-studio-accent/30
@@ -452,7 +491,7 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
             />
             {hookOut !== '' && hookOutNum != null && !isNaN(hookOutNum) && (
               <p className="text-[10px] text-studio-text-dim mt-1">
-                Posición: {formatDuration(hookOutNum)} / {formatDurationFull(track.duration)}
+                {dict.hookEditor.position} {formatDuration(hookOutNum)} / {formatDurationFull(track.duration)}
               </p>
             )}
           </div>
@@ -461,27 +500,26 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
           <div className="pt-2 border-t border-studio-border/60">
             <div className="flex items-center justify-between mb-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-studio-text-dim">
-                Cue Points (segundos)
+                {dict.hookEditor.cuePointsTitle}
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={handleTogglePfl}
-                  className={`text-[11px] px-2.5 py-1 rounded border transition-colors ${
-                    pflPlaying
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                      : 'bg-studio-surface-2 text-studio-text hover:text-white border-studio-border'
-                  }`}
+                  className={`text-[11px] px-2.5 py-1 rounded border transition-colors ${pflPlaying
+                    ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-500/40'
+                    : 'bg-studio-surface-2 text-studio-text hover:text-studio-text border-studio-border'
+                    }`}
                 >
-                  {pflPlaying ? '⏹ Detener PFL' : '🎧 PFL'}
+                  {pflPlaying ? `⏹ ${dict.hookEditor.stopPfl}` : '🎧 PFL'}
                 </button>
                 <button
                   type="button"
                   onClick={handleAutoTrim}
                   disabled={autoTrimming}
-                  className="text-[11px] px-2.5 py-1 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 disabled:opacity-50"
+                  className="text-[11px] px-2.5 py-1 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 disabled:opacity-50"
                 >
-                  {autoTrimming ? 'Analizando...' : '✂️ Auto-Trim'}
+                  {autoTrimming ? dict.hookEditor.analyzing : `✂️ ${dict.hookEditor.autoTrim}`}
                 </button>
               </div>
             </div>
@@ -519,7 +557,7 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
                   max={track.duration}
                   value={mixOutSec}
                   onChange={(e) => setMixOutSec(e.target.value)}
-                  placeholder="Opcional"
+                  placeholder={dict.hookEditor.optional}
                   className="w-full px-2.5 py-1.5 text-xs rounded bg-studio-bg border border-studio-border text-studio-text"
                 />
               </div>
@@ -532,7 +570,7 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
                   max={track.duration}
                   value={cueOutSec}
                   onChange={(e) => setCueOutSec(e.target.value)}
-                  placeholder="Opcional"
+                  placeholder={dict.hookEditor.optional}
                   className="w-full px-2.5 py-1.5 text-xs rounded bg-studio-bg border border-studio-border text-studio-text"
                 />
               </div>
@@ -557,9 +595,9 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
 
           {/* Info hint */}
           <div className="text-[10px] text-studio-text-dim leading-relaxed bg-studio-surface-2/50 rounded p-2.5">
-            <strong className="text-studio-text">💡 Sugerencia:</strong> El gancho ideal suele ser el estribillo o la parte más reconocible de la canción.
+            <strong className="text-studio-text">💡 {dict.hookEditor.tipPrefix}</strong> {dict.hookEditor.tipBody}
             {hookIn === '' && hookOut === '' && (
-              <span> Si no se define, el sistema usará <strong className="text-studio-accent">10 segundos desde el primer tercio</strong> de la canción.</span>
+              <span> {dict.hookEditor.tipDefault}</span>
             )}
           </div>
         </div>
@@ -569,33 +607,32 @@ export function HookEditorPanel({ track, onClose, onSaved }: Props) {
           <button
             onClick={handleReset}
             className="text-xs px-3 py-1.5 rounded text-studio-text-dim hover:text-studio-text hover:bg-studio-surface-2 transition-colors"
-            title="Restablecer valores por defecto (sin hook personalizado)"
+            title={dict.hookEditor.resetTitle}
           >
-            🔄 Restablecer
+            🔄 {dict.hookEditor.reset}
           </button>
           <div className="flex items-center gap-2">
             <button
               onClick={onClose}
-              className="text-xs px-4 py-1.5 rounded text-studio-text-dim hover:text-white transition-colors"
+              className="text-xs px-4 py-1.5 rounded text-studio-text-dim hover:text-studio-text transition-colors"
             >
-              Cancelar
+              {dict.common.cancel}
             </button>
             <button
               onClick={handleSave}
               disabled={saving || validationError != null}
-              className={`text-xs px-4 py-1.5 rounded font-medium transition-all ${
-                saving || validationError
-                  ? 'bg-studio-accent/30 text-studio-accent/60 cursor-not-allowed'
-                  : 'bg-studio-accent text-white hover:bg-studio-accent/80'
-              }`}
+              className={`text-xs px-4 py-1.5 rounded font-medium transition-all ${saving || validationError
+                ? 'bg-studio-accent/30 text-studio-accent/60 cursor-not-allowed'
+                : 'bg-studio-accent text-white hover:bg-studio-accent/80'
+                }`}
             >
               {saving ? (
                 <span className="flex items-center gap-1.5">
                   <div className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Guardando...
+                  {dict.hookEditor.saving}
                 </span>
               ) : (
-                '💾 Guardar'
+                `💾 ${dict.hookEditor.save}`
               )}
             </button>
           </div>

@@ -13,6 +13,7 @@ import logging
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -234,18 +235,24 @@ async def unlock_ui(
     )
 
 
+class ChangePasswordRequest(BaseModel):
+    old_password: str
+    new_password: str
+
+
 @router.post("/change-password")
 async def change_password(
-    old_password: str,
-    new_password: str,
+    body: ChangePasswordRequest,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
     """
-    Change the current user's password.
+    Change the current user's password via JSON request body.
 
     Requires the old password for verification.
     """
+    old_password = body.old_password
+    new_password = body.new_password
     if not await verify_password_async(old_password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

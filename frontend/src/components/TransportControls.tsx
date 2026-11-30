@@ -3,6 +3,8 @@
 import { useState } from 'react';
 import { Play, Pause, Square, SkipBack, SkipForward } from 'lucide-react';
 import { motion } from 'framer-motion';
+import { useI18n } from '../lib/I18nContext';
+import { useAuth } from '../lib/AuthContext';
 
 interface Props {
   isPlaying: boolean;
@@ -25,11 +27,14 @@ export function TransportControls({
   onPrev,
   onResumeAudio,
 }: Props) {
+  const { dict } = useI18n();
+  const { hasPermission, authenticated } = useAuth();
+  const canControlPlayback = !authenticated || hasPermission('playback_control');
   const [isProcessing, setIsProcessing] = useState(false);
 
   const wrapAction = (action: () => void) => {
     return () => {
-      if (isProcessing) return;
+      if (!canControlPlayback || isProcessing) return;
       setIsProcessing(true);
       action();
       setTimeout(() => setIsProcessing(false), 800);
@@ -51,12 +56,12 @@ export function TransportControls({
         whileHover={{ scale: 1.05 }}
         whileTap={{ scale: 0.9 }}
         onClick={wrapAction(onStop)}
-        disabled={isProcessing}
-        className={`w-12 h-12 flex items-center justify-center rounded-full bg-[#1A1D24] border border-[#2D323E]
-                   text-studio-danger shadow-[0_4px_10px_rgba(0,0,0,0.3)]
+        disabled={!canControlPlayback || isProcessing}
+        className={`w-12 h-12 flex items-center justify-center rounded-full bg-studio-deck-header border border-studio-border
+                   text-studio-danger shadow-sm
                    hover:bg-studio-danger/10 hover:border-studio-danger/50 hover:shadow-[0_0_15px_rgba(239,68,68,0.4)]
-                   transition-colors ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
-        title="Stop (Fade Out 2s)"
+                   transition-colors ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
+        title={dict.nowPlaying.stopTitle}
       >
         <Square className="w-5 h-5 fill-current" />
       </motion.button>
@@ -66,12 +71,12 @@ export function TransportControls({
         whileHover={{ scale: 1.05 }}
         whileTap={{ scale: 0.9 }}
         onClick={wrapAction(onPrev)}
-        disabled={isProcessing}
-        className={`w-12 h-12 flex items-center justify-center rounded-full bg-[#1A1D24] border border-[#2D323E]
-                   text-studio-text-dim shadow-[0_4px_10px_rgba(0,0,0,0.3)]
-                   hover:text-white hover:border-studio-text-dim/50
-                   transition-colors ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
-        title="Previous Track"
+        disabled={!canControlPlayback || isProcessing}
+        className={`w-12 h-12 flex items-center justify-center rounded-full bg-studio-deck-header border border-studio-border
+                   text-studio-text-dim shadow-sm
+                   hover:text-studio-text hover:border-studio-text-dim/50
+                   transition-colors ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
+        title={dict.nowPlaying.prevTitle}
       >
         <SkipBack className="w-5 h-5 fill-current" />
       </motion.button>
@@ -83,14 +88,14 @@ export function TransportControls({
       >
         <button
           onClick={wrapAction(isPlaying ? onPause : handlePlay)}
-          disabled={isProcessing}
-          className={`relative w-20 h-20 flex items-center justify-center rounded-full shadow-[0_8px_20px_rgba(0,0,0,0.4)]
+          disabled={!canControlPlayback || isProcessing}
+          className={`relative w-20 h-20 flex items-center justify-center rounded-full shadow-md
                       transition-all duration-300 ${
             isPlaying
-              ? 'bg-gradient-to-br from-studio-warning/20 to-[#1A1D24] text-studio-warning border-2 border-studio-warning shadow-[0_0_25px_rgba(245,158,11,0.5)]'
-              : 'bg-gradient-to-br from-studio-accent/20 to-[#1A1D24] text-studio-accent border-2 border-studio-accent shadow-[0_0_25px_rgba(6,182,212,0.5)]'
-          } ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
-          title={isPlaying ? 'Pause' : 'Play'}
+              ? 'bg-gradient-to-br from-studio-warning/20 to-studio-deck-header text-studio-warning border-2 border-studio-warning shadow-[0_0_25px_rgba(245,158,11,0.5)]'
+              : 'bg-gradient-to-br from-studio-accent/20 to-studio-deck-header text-studio-accent border-2 border-studio-accent shadow-[0_0_25px_rgba(6,182,212,0.5)]'
+          } ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
+          title={isPlaying ? dict.nowPlaying.pauseTitle : dict.nowPlaying.playTitle}
         >
           {isPlaying ? (
             <Pause className="w-8 h-8 fill-current" />
@@ -105,12 +110,12 @@ export function TransportControls({
         whileHover={{ scale: 1.05 }}
         whileTap={{ scale: 0.9 }}
         onClick={wrapAction(onNext)}
-        disabled={isProcessing}
-        className={`w-14 h-14 flex items-center justify-center rounded-full bg-[#1A1D24] border border-[#2D323E]
-                   text-studio-accent shadow-[0_4px_10px_rgba(0,0,0,0.3)]
+        disabled={!canControlPlayback || isProcessing}
+        className={`w-14 h-14 flex items-center justify-center rounded-full bg-studio-deck-header border border-studio-border
+                   text-studio-accent shadow-sm
                    hover:bg-studio-accent/10 hover:border-studio-accent/50 hover:shadow-[0_0_15px_rgba(6,182,212,0.4)]
-                   transition-colors ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
-        title="Next (Fade out & Crossfade)"
+                   transition-colors ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
+        title={dict.nowPlaying.nextTitle}
       >
         <SkipForward className="w-6 h-6 fill-current" />
       </motion.button>

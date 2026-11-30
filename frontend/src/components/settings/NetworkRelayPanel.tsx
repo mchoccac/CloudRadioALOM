@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import { useToast } from '../../lib/ToastContext';
+import { useI18n } from '../../lib/I18nContext';
 
 // Hardcoded API base for local dev matching other components
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -30,6 +32,8 @@ interface NetworkRelayPanelProps {
 }
 
 export default function NetworkRelayPanel({ onClose }: NetworkRelayPanelProps) {
+  const { toast } = useToast();
+  const { dict } = useI18n();
   const [settings, setSettings] = useState<NetworkRelaySettings>({
     relay_url: 'http://stream.srg-ssr.ch/m/rsj/mp3_128',
     relay_mode: 'NONE',
@@ -79,14 +83,14 @@ export default function NetworkRelayPanel({ onClose }: NetworkRelayPanelProps) {
       setTimeout(() => setSaved(false), 2000);
     } catch (err) {
       console.error('[NetworkRelay] Failed to save settings:', err);
-      alert('Error saving settings');
+      toast({ type: 'error', message: dict.settingsRelay.saveError });
     } finally {
       setSaving(false);
     }
   };
 
   if (loading) {
-    return <div className="p-4 text-studio-text-dim text-sm">Loading settings...</div>;
+    return <div className="p-4 text-studio-text-dim text-sm">{dict.settingsRelay.loading}</div>;
   }
 
   const isGlobalActive = settings.relay_mode === 'GLOBAL';
@@ -97,8 +101,8 @@ export default function NetworkRelayPanel({ onClose }: NetworkRelayPanelProps) {
         
         {/* ─── Global Settings ─── */}
         <SectionHeader 
-          title="Network Relay Settings" 
-          description="Configure the external stream for network relaying." 
+          title={dict.settingsRelay.title} 
+          description={dict.settingsRelay.description} 
         />
         
         <div className="p-4 space-y-6">
@@ -106,26 +110,26 @@ export default function NetworkRelayPanel({ onClose }: NetworkRelayPanelProps) {
           {/* Relay URL */}
           <div className="space-y-2">
             <div className="flex justify-between items-end">
-              <label className="block text-xs font-bold text-studio-text">Remote Stream URL</label>
+              <label className="block text-xs font-bold text-studio-text">{dict.settingsRelay.remoteUrl}</label>
             </div>
             <input
               type="text"
               value={settings.relay_url}
               onChange={(e) => setSettings({ ...settings, relay_url: e.target.value })}
-              className="w-full px-3 py-2 bg-studio-surface-2 border border-studio-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-studio-accent font-mono text-cyan-300"
+              className="w-full px-3 py-2 bg-studio-surface-2 border border-studio-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-studio-accent font-mono text-cyan-700 dark:text-cyan-300"
               placeholder="http://example.com:8000/live"
             />
             <p className="text-[10px] text-studio-text-dim">
-              The external stream URL to relay (e.g. Icecast, Shoutcast stream). Must be accessible by the backend.
+              {dict.settingsRelay.remoteUrlDesc}
             </p>
           </div>
 
           {/* Relay Mode Toggle */}
           <div className="flex items-center justify-between p-4 bg-studio-surface-2 rounded-xl border border-studio-border">
             <div>
-              <div className="text-sm font-bold text-studio-text">Enable Global Relay</div>
+              <div className="text-sm font-bold text-studio-text">{dict.settingsRelay.enableGlobal}</div>
               <div className="text-xs text-studio-text-dim mt-0.5">
-                Immediately crossfade to the remote stream and stay there until disabled.
+                {dict.settingsRelay.enableGlobalDesc}
               </div>
             </div>
             <button
@@ -147,9 +151,9 @@ export default function NetworkRelayPanel({ onClose }: NetworkRelayPanelProps) {
           
           {isGlobalActive && (
              <div className="p-3 rounded-lg bg-yellow-500/10 border border-yellow-500/20">
-               <div className="text-xs font-bold text-yellow-400">⚠️ Global Relay is Active</div>
+               <div className="text-xs font-bold text-yellow-400">{dict.settingsRelay.activeWarningTitle}</div>
                <div className="text-[10px] text-yellow-400/80 mt-1">
-                 When saved, playback will instantly crossfade to the remote stream. Ensure the URL is valid.
+                 {dict.settingsRelay.activeWarningDesc}
                </div>
              </div>
           )}
@@ -161,9 +165,9 @@ export default function NetworkRelayPanel({ onClose }: NetworkRelayPanelProps) {
       <div className="p-4 border-t border-studio-border bg-studio-surface-2 flex items-center justify-end gap-3 shrink-0">
         <button
           onClick={onClose}
-          className="px-4 py-2 text-xs font-bold text-studio-text-dim hover:text-white transition-colors"
+          className="px-4 py-2 text-xs font-bold text-studio-text-dim hover:text-studio-text transition-colors"
         >
-          Close
+          {dict.common.close}
         </button>
         <button
           onClick={saveSettings}
@@ -174,7 +178,7 @@ export default function NetworkRelayPanel({ onClose }: NetworkRelayPanelProps) {
               : 'bg-gradient-to-r from-studio-accent to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white shadow-blue-500/25'
           } ${saving ? 'opacity-50 cursor-not-allowed' : ''}`}
         >
-          {saving ? 'Saving...' : saved ? 'Saved!' : 'Save Settings'}
+          {saving ? dict.settingsRelay.saving : saved ? dict.settingsRelay.saved : dict.settingsRelay.saveBtn}
         </button>
       </div>
     </div>

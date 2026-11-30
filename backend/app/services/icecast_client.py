@@ -12,6 +12,7 @@ class IcecastClient:
         self.queue = asyncio.Queue(maxsize=150)
         self.running = False
         self.task = None
+        self._loop = None
         self.settings = {
             "broadcast_enabled": False,
             "icecast_host": "icecast",
@@ -31,6 +32,10 @@ class IcecastClient:
     def start(self):
         if not self.running and self.settings.get("broadcast_enabled"):
             self.running = True
+            try:
+                self._loop = asyncio.get_running_loop()
+            except RuntimeError:
+                self._loop = None
             self.task = asyncio.create_task(self._stream_loop())
             logger.info("Icecast client started")
 
@@ -41,12 +46,23 @@ class IcecastClient:
             self.task = None
         logger.info("Icecast client stopped")
 
-    def push_audio_chunk(self, chunk: np.ndarray):
+    def _safe_put(self, chunk: np.ndarray):
         if self.running and not self.queue.full():
             try:
                 self.queue.put_nowait(chunk)
             except asyncio.QueueFull:
                 pass
+
+    def push_audio_chunk(self, chunk: np.ndarray):
+        if not self.running:
+            return
+        if self._loop and self._loop.is_running():
+            try:
+                self._loop.call_soon_threadsafe(self._safe_put, chunk)
+                return
+            except RuntimeError:
+                pass
+        self._safe_put(chunk)
 
     async def update_metadata(self, artist: str, title: str):
         if not self.settings.get("broadcast_enabled"):
@@ -96,43 +112,51 @@ class IcecastClient:
                 rate=44100
             )
             
+            import threading
+            enc_lock = threading.Lock()
+            enc_closed = False
+
+            def _encode_chunk(chunk_arr: np.ndarray) -> bytes:
+                with enc_lock:
+                    if enc_closed:
+                        return b""
+                    chunk_flt = (chunk_arr.astype(np.float32) / 32768.0).reshape(1, -1)
+                    frame = av.AudioFrame.from_ndarray(chunk_flt, format='flt', layout='stereo')
+                    frame.sample_rate = 44100
+                    for r_frame in resampler.resample(frame):
+                        for packet in stream.encode(r_frame):
+                            container.mux(packet)
+                    encoded = output.getvalue()
+                    if encoded:
+                        output.seek(0)
+                        output.truncate(0)
+                    return encoded
+
+            def _flush_and_close() -> bytes:
+                nonlocal enc_closed
+                with enc_lock:
+                    if enc_closed:
+                        return b""
+                    enc_closed = True
+                    for packet in stream.encode(None):
+                        container.mux(packet)
+                    encoded = output.getvalue()
+                    container.close()
+                    return encoded
+
             try:
                 while self.running:
                     try:
                         chunk = await asyncio.wait_for(self.queue.get(), timeout=1.0)
                     except asyncio.TimeoutError:
                         continue
-                    
-                    # Convert int16 chunk to float32 normalized [-1.0, 1.0] for PyAV
-                    chunk_flt = chunk.astype(np.float32) / 32768.0
-                    
-                    # The chunk is already an interleaved 1D array [L1, R1, L2, R2, ...]
-                    # Reshape to (1, total_samples) for PyAV packed format
-                    chunk_flt = chunk_flt.reshape(1, -1)
-                    
-                    frame = av.AudioFrame.from_ndarray(chunk_flt, format='flt', layout='stereo')
-                    frame.sample_rate = 44100
-                    
-                    # Resample to the format the encoder explicitly expects (e.g., s32p or fltp)
-                    resampled_frames = resampler.resample(frame)
-                    
-                    for r_frame in resampled_frames:
-                        for packet in stream.encode(r_frame):
-                            container.mux(packet)
-                    
-                    data = output.getvalue()
+                    data = await asyncio.to_thread(_encode_chunk, chunk)
                     if data:
                         yield data
-                        output.seek(0)
-                        output.truncate(0)
             finally:
-                # Flush encoder
-                for packet in stream.encode(None):
-                    container.mux(packet)
-                data = output.getvalue()
+                data = await asyncio.to_thread(_flush_and_close)
                 if data:
                     yield data
-                container.close()
                     
         name = self.settings.get("icecast_name", "Cloud Radio ALOM")
         desc = self.settings.get("icecast_description", "Automated Web Radio")

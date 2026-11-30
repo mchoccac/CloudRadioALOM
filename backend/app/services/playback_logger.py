@@ -43,13 +43,15 @@ class PlaybackLogger:
         self._running = False
         self._pending: Dict[str, Dict[str, Any]] = {}  # track_id -> start info
         self._db_session_factory = db_session_factory
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     async def start(self):
         """Start the background worker."""
         if self._running:
             return
         self._running = True
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
+        self._loop = loop
         self._worker_task = loop.create_task(self._worker_loop())
         logger.info("PlaybackLogger started")
 
@@ -65,22 +67,36 @@ class PlaybackLogger:
             self._worker_task = None
         logger.info("PlaybackLogger stopped")
 
+    def _enqueue_threadsafe(self, item: Dict[str, Any]) -> bool:
+        def _put():
+            try:
+                self._queue.put_nowait(item)
+            except asyncio.QueueFull:
+                logger.warning("PlaybackLogger queue full, dropping event")
+
+        if self._loop and self._loop.is_running():
+            try:
+                if asyncio.get_running_loop() is self._loop:
+                    _put()
+                    return True
+            except RuntimeError:
+                pass
+            try:
+                self._loop.call_soon_threadsafe(_put)
+                return True
+            except RuntimeError:
+                pass
+        try:
+            self._queue.put_nowait(item)
+            return True
+        except asyncio.QueueFull:
+            logger.warning("PlaybackLogger queue full, dropping event")
+            return False
+
     def log_start(self, track_data: Dict[str, Any]) -> Optional[str]:
         """
         Called when a track starts playing.
         Creates a pending entry and queues a DB insert.
-
-        Args:
-            track_data: dict with keys:
-                - track_id: str (UUID from MusicTrack)
-                - filename: str
-                - title: str
-                - artist: str
-                - file_type: str (Music, Commercial, Jingle, Station ID, etc.)
-                - duration: float
-
-        Returns:
-            log_id (str) if queued successfully, None otherwise.
         """
         if not self._running:
             return None
@@ -94,27 +110,20 @@ class PlaybackLogger:
             "track_data": track_data,
         }
 
-        # Queue the insert
-        try:
-            self._queue.put_nowait({
-                "action": "insert",
-                "log_id": log_id,
-                "track_data": track_data,
-                "played_at": now,
-            })
-            return log_id
-        except asyncio.QueueFull:
-            logger.warning("PlaybackLogger queue full, dropping start event")
+        if not self._enqueue_threadsafe({
+            "action": "insert",
+            "log_id": log_id,
+            "track_data": track_data,
+            "played_at": now,
+        }):
             self._pending.pop(log_id, None)
             return None
+        return log_id
 
     def log_end(self, log_id: str):
         """
         Called when a track ends or is skipped.
         Queues an update to set duration_played and ended_at.
-
-        Args:
-            log_id: The ID returned by log_start()
         """
         if not self._running:
             return
@@ -126,15 +135,12 @@ class PlaybackLogger:
         now = datetime.now(timezone.utc)
         duration_played = (now - pending["start_time"]).total_seconds()
 
-        try:
-            self._queue.put_nowait({
-                "action": "update",
-                "log_id": log_id,
-                "duration_played": duration_played,
-                "ended_at": now,
-            })
-        except asyncio.QueueFull:
-            logger.warning("PlaybackLogger queue full, dropping end event")
+        self._enqueue_threadsafe({
+            "action": "update",
+            "log_id": log_id,
+            "duration_played": duration_played,
+            "ended_at": now,
+        })
 
     async def _worker_loop(self):
         """Background worker: processes the queue and writes to DB."""

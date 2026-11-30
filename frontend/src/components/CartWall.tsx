@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion } from 'framer-motion';
+import { useI18n } from '../lib/I18nContext';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -62,11 +64,15 @@ function createEmptyGrid(rows: number, cols: number): CartCell[] {
 // ─── Component ──────────────────────────────────────────────────────────
 
 export function CartWall({ onPlay }: Props) {
+  const { dict } = useI18n();
+  const [configs, setConfigs] = useState<CartWallConfig[]>([]);
   const [config, setConfig] = useState<CartWallConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [loopMode, setLoopMode] = useState(false);
   const [editingCell, setEditingCell] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
+  const [confirmClearCellId, setConfirmClearCellId] = useState<string | null>(null);
   const [gridSize, setGridSize] = useState({ rows: 4, cols: 4 });
   const [showGridConfig, setShowGridConfig] = useState(false);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
@@ -81,6 +87,7 @@ export function CartWall({ onPlay }: Props) {
       const res = await fetch(`${API_BASE}/api/cartwall/configs`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const configs: CartWallConfig[] = await res.json();
+      setConfigs(configs);
       if (configs.length > 0) {
         setConfig(configs[0]);
         setGridSize({ rows: configs[0].rows, cols: configs[0].columns });
@@ -187,13 +194,13 @@ export function CartWall({ onPlay }: Props) {
 
   const handleClearCell = (cellId: string) => {
     if (!config) return;
-    
+
     // Stop playback if this cell is currently playing
     if (playingId === cellId) {
       onPlay('stopall');
       setPlayingId(null);
     }
-    
+
     const newCells = config.cells.map(c =>
       c.id === cellId ? { ...c, filename: '', name: '' } : c
     );
@@ -296,12 +303,23 @@ export function CartWall({ onPlay }: Props) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!config) return;
-      // F1-F12 for first 12 cells
-      if (e.key && e.key.startsWith('F') && !isNaN(parseInt(e.key.substring(1)))) {
-        const fNum = parseInt(e.key.substring(1));
-        const idx = fNum - 1;
-        if (idx < config.cells.length && config.cells[idx].filename) {
-          handlePlay(config.cells[idx]);
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
+      ) {
+        return;
+      }
+      // F1-F12 for first 12 cells — always preventDefault so F5 never refreshes live studio
+      const match = /^F(\d+)$/.exec(e.key || '');
+      if (match) {
+        const fNum = parseInt(match[1], 10);
+        if (fNum >= 1 && fNum <= 12) {
+          e.preventDefault();
+          const idx = fNum - 1;
+          if (idx < config.cells.length && config.cells[idx].filename) {
+            handlePlay(config.cells[idx]);
+          }
         }
       }
     };
@@ -313,7 +331,7 @@ export function CartWall({ onPlay }: Props) {
 
   if (loading) {
     return (
-      <div className="panel flex-1 flex items-center justify-center">
+      <div data-tour="cart-wall" className="panel flex-1 flex items-center justify-center">
         <div className="flex flex-col items-center gap-2 text-studio-text-dim">
           <div className="w-6 h-6 border-2 border-studio-accent/30 border-t-studio-accent rounded-full animate-spin" />
           <span className="text-xs">Loading Cart Wall...</span>
@@ -325,18 +343,50 @@ export function CartWall({ onPlay }: Props) {
   const cells = config?.cells || createEmptyGrid(gridSize.rows, gridSize.cols);
 
   return (
-    <div className="panel flex flex-col">
+    <div data-tour="cart-wall" className="panel flex flex-col">
       {/* Header */}
-      <div className="panel-header flex items-center justify-between">
-        <span>🎛️ CART WALL</span>
-        <div className="flex items-center gap-2">
+      <div className="panel-header flex items-center justify-between gap-2">
+        <span>🎛️ {dict.cartWall.title}</span>
+        <div className="flex items-center gap-1.5">
+          {configs.length > 1 && (
+            <div className="flex items-center gap-1">
+              {configs.map((b, bIdx) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => {
+                    setConfig(b);
+                    setGridSize({ rows: b.rows, cols: b.columns });
+                  }}
+                  className={`text-[10px] px-1.5 py-0.5 rounded transition-colors ${config?.id === b.id
+                    ? 'bg-studio-accent text-white'
+                    : 'bg-studio-surface-2 text-studio-text-dim hover:text-studio-text'
+                    }`}
+                >
+                  B{bIdx + 1}
+                </button>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            data-testid="cartwall-loop-btn"
+            onClick={() => setLoopMode((v) => !v)}
+            className={`text-[10px] px-1.5 py-0.5 rounded transition-colors ${loopMode
+              ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40'
+              : 'bg-studio-surface-2 text-studio-text-dim hover:text-studio-text'
+              }`}
+            title="Toggle Loop Mode"
+          >
+            🔁
+          </button>
           <span className="text-[10px] text-studio-text-dim">
             {gridSize.rows}×{gridSize.cols}
           </span>
           <button
             onClick={() => setShowGridConfig(!showGridConfig)}
             className="text-xs px-2 py-0.5 rounded bg-studio-surface-2 hover:bg-studio-surface-3 text-studio-text-dim hover:text-studio-text transition-colors"
-            title="Configure Grid"
+            title={dict.cartWall.configureGrid}
           >
             ⚙️
           </button>
@@ -346,24 +396,23 @@ export function CartWall({ onPlay }: Props) {
       {/* Grid Config */}
       {showGridConfig && (
         <div className="px-3 py-2 bg-studio-surface-2 border-b border-studio-border text-xs space-y-2">
-          <div className="text-studio-text-dim mb-1">Grid Size:</div>
+          <div className="text-studio-text-dim mb-1">{dict.cartWall.gridSize}</div>
           <div className="flex items-center gap-2">
             {[3, 4, 5, 6].map(n => (
               <button
                 key={n}
                 onClick={() => handleResizeGrid(n, n)}
-                className={`px-2 py-1 rounded transition-colors ${
-                  gridSize.rows === n
-                    ? 'bg-studio-accent/20 text-studio-accent border border-studio-accent/30'
-                    : 'bg-studio-surface-3 text-studio-text-dim hover:text-studio-text border border-transparent'
-                }`}
+                className={`px-2 py-1 rounded transition-colors ${gridSize.rows === n
+                  ? 'bg-studio-accent/20 text-studio-accent border border-studio-accent/30'
+                  : 'bg-studio-surface-3 text-studio-text-dim hover:text-studio-text border border-transparent'
+                  }`}
               >
                 {n}×{n}
               </button>
             ))}
           </div>
           <div className="text-[10px] text-studio-text-dim mt-1">
-            💡 Drag audio files from Library or use file picker to assign sounds
+            💡 {dict.cartWall.gridTip}
           </div>
         </div>
       )}
@@ -389,7 +438,7 @@ export function CartWall({ onPlay }: Props) {
             gridAutoRows: `minmax(72px, 1fr)`,
           }}
         >
-          {cells.map((cell) => {
+          {cells.map((cell, index) => {
             const isPlaying = playingId === cell.id;
             const isAssigned = !!cell.filename;
             const isDragOver = dragOverId === cell.id;
@@ -429,16 +478,21 @@ export function CartWall({ onPlay }: Props) {
                 onContextMenu={(e) => {
                   e.preventDefault();
                   if (isAssigned) {
-                    handleClearCell(cell.id);
+                    handleStartEdit(cell);
                   }
                 }}
                 title={
                   isAssigned
-                    ? `${cell.name || 'Audio'}\n${cell.filename}\nClick: Play | Right-click: Clear`
+                    ? `${cell.name || 'Audio'}\n${cell.filename}\nClick: Play | Right-click: Rename`
                     : 'Drop audio file here or double-click to assign'
                 }
               >
                 {/* Cell Name / Edit */}
+                {index < 12 && (
+                  <span className="absolute top-0.5 left-1 text-[9px] font-mono text-studio-text-dim/70 pointer-events-none">
+                    F{index + 1}
+                  </span>
+                )}
                 {editingCell === cell.id ? (
                   <input
                     type="text"
@@ -455,13 +509,7 @@ export function CartWall({ onPlay }: Props) {
                   />
                 ) : (
                   <>
-                    <span
-                      className="text-xs font-bold leading-tight text-center pointer-events-none px-1 truncate max-w-full overflow-hidden"
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        handleStartEdit(cell);
-                      }}
-                    >
+                    <span className="text-xs font-bold leading-tight text-center pointer-events-none px-1 truncate max-w-full overflow-hidden">
                       {cell.name || (isAssigned ? '🎵' : '+')}
                     </span>
                     {isAssigned && (
@@ -489,7 +537,7 @@ export function CartWall({ onPlay }: Props) {
                                opacity-60 hover:opacity-100 transition-opacity z-10"
                     onClick={(e) => {
                       e.stopPropagation();
-                      handleClearCell(cell.id);
+                      setConfirmClearCellId(cell.id);
                     }}
                     title="Clear cell (remove audio)"
                   >
@@ -518,9 +566,24 @@ export function CartWall({ onPlay }: Props) {
 
       {/* Footer */}
       <div className="px-3 py-1.5 border-t border-studio-border text-[10px] text-studio-text-dim flex items-center justify-between shrink-0">
-        <span>💡 Drag from Library • Double-click empty cell to assign</span>
-        <span>F1–F12: shortcuts</span>
+        <span>💡 {dict.cartWall.footerTip}</span>
+        <span>{dict.cartWall.shortcuts}</span>
       </div>
+
+      <ConfirmDialog
+        open={confirmClearCellId !== null}
+        title={dict.common?.confirm || 'Confirm'}
+        message={dict.cartWall.clearConfirm || 'Remove audio assignment from this Cart Wall pad?'}
+        confirmLabel={dict.common?.delete || 'Clear'}
+        cancelLabel={dict.common?.cancel || 'Cancel'}
+        onCancel={() => setConfirmClearCellId(null)}
+        onConfirm={() => {
+          if (confirmClearCellId !== null) {
+            handleClearCell(confirmClearCellId);
+          }
+          setConfirmClearCellId(null);
+        }}
+      />
     </div>
   );
 }

@@ -5,40 +5,62 @@ import { useMemo } from 'react';
 
 interface Props {
   vuLevel: number; // in dB, e.g., -120 to 0
+  vuLeft?: number;
+  vuRight?: number;
+  clipDetected?: boolean;
+  momentaryLufs?: number;
 }
 
-export function VuMeterDisplay({ vuLevel }: Props) {
+export function VuMeterDisplay({ vuLevel, vuLeft, vuRight, clipDetected, momentaryLufs }: Props) {
   const { vuMeterStyle } = useSettings();
 
   // Normalize VU level from -60dB to 0dB -> 0 to 1
-  const vuNormalized = vuLevel <= -60 ? 0 : Math.min(1, Math.max(0, (vuLevel + 60) / 60));
+  const norm = (db: number) => (db <= -60 ? 0 : Math.min(1, Math.max(0, (db + 60) / 60)));
+  const vuNormalized = norm(vuLevel);
+  const leftNorm = norm(vuLeft ?? vuLevel);
+  const rightNorm = norm(vuRight ?? vuLevel);
 
-  // 1. DIGITAL LED BAR (Classic stacked)
+  // 1. DIGITAL LED BAR (Stereo L/R + Clip LED + LUFS)
   if (vuMeterStyle === 'digital_led') {
+    const renderChannel = (nVal: number, label: string) => (
+      <div className="flex items-center gap-1">
+        <span className="text-[8px] font-mono text-studio-text-dim w-2">{label}</span>
+        <div className="flex items-center gap-[1.5px] h-2.5 w-20">
+          {Array.from({ length: 14 }).map((_, i) => {
+            const active = nVal > i / 14;
+            let color = 'bg-emerald-500';
+            if (i > 11) color = 'bg-rose-500';
+            else if (i > 8) color = 'bg-amber-400';
+            return (
+              <div
+                key={i}
+                className={`flex-1 h-full rounded-[1px] transition-opacity duration-75 ${color}`}
+                style={{ opacity: active ? 1 : 0.16 }}
+              />
+            );
+          })}
+        </div>
+      </div>
+    );
+
     return (
-      <div className="flex items-end gap-[2px] h-10 w-8">
-        {Array.from({ length: 16 }).map((_, i) => {
-          const threshold = (i + 1) / 16;
-          const active = vuNormalized > threshold;
-          const intensity = Math.min(1, Math.max(0, (vuNormalized - threshold + 0.1) * 5));
-          const height = Math.max(6, intensity * 32);
-
-          let color = 'bg-emerald-500';
-          if (i > 11) color = 'bg-rose-500';
-          else if (i > 7) color = 'bg-amber-400';
-
-          return (
-            <div
-              key={i}
-              className={`w-full rounded-sm transition-all duration-75 ${color}`}
-              style={{
-                height: `${active ? height : 2}px`,
-                opacity: active ? 0.7 + intensity * 0.3 : 0.15,
-                boxShadow: active ? `0 0 6px var(--tw-shadow-color)` : 'none',
-              }}
-            />
-          );
-        })}
+      <div data-testid="stereo-vu-meter" className="flex flex-col gap-1">
+        <div className="flex items-center gap-2">
+          <div className="flex flex-col gap-0.5">
+            {renderChannel(leftNorm, 'L')}
+            {renderChannel(rightNorm, 'R')}
+          </div>
+          <div
+            title={clipDetected ? 'CLIP' : 'OK'}
+            className={`w-2 h-2 rounded-full ${clipDetected ? 'bg-rose-500 shadow-[0_0_6px_#f43f5e]' : 'bg-studio-surface-2'}`}
+          />
+        </div>
+        <div className="flex items-center justify-between text-[9px] font-mono text-studio-text-dim leading-none">
+          <span>{vuLevel > -110 ? `${vuLevel.toFixed(1)} dB` : '-∞ dB'}</span>
+          {typeof momentaryLufs === 'number' && momentaryLufs > -69 && (
+            <span className="text-studio-accent">{momentaryLufs.toFixed(1)} LUFS</span>
+          )}
+        </div>
       </div>
     );
   }

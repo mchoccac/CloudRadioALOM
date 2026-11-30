@@ -11,7 +11,7 @@ Inspired by ALOM data structures:
 """
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from sqlalchemy import (
@@ -67,6 +67,7 @@ class MusicTrack(Base):
     publisher: Mapped[str] = mapped_column(String(256), default="")
     album_artist: Mapped[str] = mapped_column(String(512), default="")
     composer: Mapped[str] = mapped_column(String(256), default="")
+    isrc: Mapped[str] = mapped_column(String(32), default="")
     copyright_info: Mapped[str] = mapped_column(String(256), default="")
     
     # Custom user fields (ALOM supports up to 5)
@@ -165,7 +166,7 @@ class TrackTag(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     track_id: Mapped[str] = mapped_column(String(36), ForeignKey("music_tracks.id", ondelete="CASCADE"), nullable=False)
-    name: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
     
     track: Mapped["MusicTrack"] = relationship("MusicTrack", back_populates="tags")
     
@@ -218,7 +219,7 @@ class SchedulerEventDB(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     name: Mapped[str] = mapped_column(String(256), default="")
-    group_name: Mapped[str] = mapped_column(String(128), default="", index=True)
+    group_name: Mapped[str] = mapped_column(String(128), default="")
     
     # Action
     action: Mapped[str] = mapped_column(String(64), nullable=False)  # play, stop, generate, setvol, say_time_temp, etc.
@@ -264,6 +265,7 @@ class SchedulerEventDB(Base):
     dtmf_only: Mapped[bool] = mapped_column(Boolean, default=False)
     
     # Metadata
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -275,6 +277,7 @@ class SchedulerEventDB(Base):
     __table_args__ = (
         Index("idx_scheduler_events_time", "hour", "minute"),
         Index("idx_scheduler_events_group", "group_name"),
+        Index("idx_scheduler_events_enabled_trigger", "enabled", "trigger_type"),
     )
 
 
@@ -313,7 +316,7 @@ class PlaylistHistory(Base):
     title: Mapped[str] = mapped_column(String(512), default="")
     album: Mapped[str] = mapped_column(String(512), default="")
     duration: Mapped[float] = mapped_column(Float, default=0.0)
-    played_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    played_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     listeners: Mapped[int] = mapped_column(Integer, default=0)
     
     __table_args__ = (
@@ -411,8 +414,8 @@ class PlaybackLog(Base):
     filename: Mapped[str] = mapped_column(String(1024), nullable=False)
     title: Mapped[str] = mapped_column(String(512), default="Unknown Title")
     artist: Mapped[str] = mapped_column(String(512), default="Unknown Artist")
-    file_type: Mapped[str] = mapped_column(String(64), default="Music", index=True)
-    played_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, index=True)
+    file_type: Mapped[str] = mapped_column(String(64), default="Music")
+    played_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     duration: Mapped[float] = mapped_column(Float, default=0.0)
     duration_played: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -651,3 +654,60 @@ class RssFeed(Base):
         Index("idx_rss_feeds_enabled", "enabled"),
         Index("idx_rss_feeds_last_fetch_at", "last_fetch_at"),
     )
+
+
+class ListenerSnapshot(Base):
+    """Periodic Icecast audience telemetry snapshot."""
+    __tablename__ = "listener_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    listeners: Mapped[int] = mapped_column(Integer, default=0)
+    peak_listeners: Mapped[int] = mapped_column(Integer, default=0)
+    mount: Mapped[str] = mapped_column(String(128), default="/stream")
+    current_track: Mapped[str] = mapped_column(String(512), default="")
+
+
+class BroadcastEncoderDB(Base):
+    """Multi-Encoder streaming output configuration (Icecast 2 / Shoutcast v2)."""
+    __tablename__ = "broadcast_encoders"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    protocol: Mapped[str] = mapped_column(String(32), default="icecast2")
+    host: Mapped[str] = mapped_column(String(256), default="icecast")
+    port: Mapped[int] = mapped_column(Integer, default=8000)
+    mount: Mapped[str] = mapped_column(String(128), default="/live")
+    password: Mapped[str] = mapped_column(String(256), default="hackme")
+    codec: Mapped[str] = mapped_column(String(16), default="mp3")
+    bitrate: Mapped[int] = mapped_column(Integer, default=128)
+    metadata_template: Mapped[str] = mapped_column(String(256), default="%artist - %title")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class SongRequestDB(Base):
+    """Listener song request queue with moderation status."""
+    __tablename__ = "song_requests"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    track_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    artist: Mapped[str] = mapped_column(String(256), default="")
+    title: Mapped[str] = mapped_column(String(256), nullable=False)
+    requester_name: Mapped[str] = mapped_column(String(128), default="Listener")
+    message: Mapped[str] = mapped_column(String(512), default="")
+    status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
+    ip_address: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
+class AuditLogDB(Base):
+    """Operational & broadcast audit trail."""
+    __tablename__ = "audit_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    username: Mapped[str] = mapped_column(String(64), default="system", index=True)
+    action: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    target: Mapped[str] = mapped_column(String(256), default="")
+    details: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)

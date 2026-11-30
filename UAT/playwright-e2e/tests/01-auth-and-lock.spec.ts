@@ -8,7 +8,7 @@ test.describe('Authentication & Lock Screen', () => {
     await page.locator('#password').fill('wrong-password-123');
     await page.getByRole('button', { name: 'Sign In' }).click();
 
-    await expect(page.locator('.text-red-400')).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('.text-red-600, .text-red-400')).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('button[title="Lock Screen"]')).toBeHidden();
   });
 

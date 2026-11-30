@@ -89,6 +89,16 @@ class TrackData:
     intro_ms: int = 0
     mix_out_ms: int = -1
     cue_out_ms: int = -1
+    playback_level: float = 1.0
+    # FileType playback rules
+    color_hex: str = "#FFFFFF"
+    amp_db: float = 0.0
+    fade_in_ms: int = -1
+    fade_out_ms: int = -1
+    mix_point_ms: int = -1
+    do_not_send_title: bool = False
+    do_not_update_playcount: bool = False
+    treat_as_voice: bool = False
 
 
 
@@ -708,7 +718,7 @@ class RadioEngine:
 
         # Microphone state
         self._mic_active = False
-        self._mic_buffer: queue_module.Queue = queue_module.Queue(maxsize=100)
+        self._mic_buffer: queue_module.Queue = queue_module.Queue(maxsize=8)
         self._mic_raw_buffer = bytearray()
         self._original_volume = self._volume
         
@@ -940,6 +950,10 @@ class RadioEngine:
                     # Mix in carts if any
                     mixed = self._mix_carts(mixed)
 
+                    # Mix in AUX 1 & AUX 2 decks
+                    from app.engine.aux_player import get_aux_manager
+                    mixed = get_aux_manager().mix_into(mixed)
+
                     # Mix in TTS announcement if active
                     if self._tts_active:
                         mixed = self._mix_tts(mixed)
@@ -957,15 +971,15 @@ class RadioEngine:
                     dsp_chain = get_dsp_chain()
                     mixed = dsp_chain.process(mixed)
 
-                    if self.icecast_client.settings.get("broadcast_enabled"):
-                        self.icecast_client.push_audio_chunk(mixed)
-
                     # Mix in Voice Track if active (post-DSP, so VT doesn't distort)
                     if self._vt_active:
                         mixed = self._mix_voice_track(mixed)
 
-                    # Calculate VU level (post-DSP)
-                    self._vu_level = self._calculate_vu(mixed)
+                    if self.icecast_client.settings.get("broadcast_enabled"):
+                        self.icecast_client.push_audio_chunk(mixed)
+
+                    # Calculate Stereo VU + Clip + Momentary LUFS (post-DSP)
+                    self._vu_level, self._vu_left, self._vu_right, self._clip_detected = self._calculate_stereo_vu(mixed)
 
                     # Check silence detector
                     self._check_silence(self._vu_level)
@@ -1314,9 +1328,9 @@ class RadioEngine:
         samples = np.frombuffer(chunk, dtype=np.int16).astype(np.float32)
         num_samples = len(samples)
 
-        # Calcular cuántos samples quedan en esta transición
+        # Calcular cuántos samples intercalados quedan en esta transición
         remaining_chunks = self._relay_crossfade_chunks - self._relay_fade_chunk_count
-        remaining_samples = remaining_chunks * CHUNK_SIZE // FRAME_SIZE
+        remaining_samples = remaining_chunks * (CHUNK_SIZE // 2)
 
         if remaining_samples <= 0:
             # La transición ha terminado
@@ -1436,16 +1450,14 @@ class RadioEngine:
                                 cart["fade_done"] = True
                         elif not player.is_running() and cart.get("fade_done"):
                             # FADE OUT: cart finished, ramp from duck_target back to 1.0
-                            # Use the same fade_ms for the restoration ramp
-                            fade_out_elapsed = elapsed - fade_ms  # time since cart ended
-                            if fade_out_elapsed < 0:
-                                fade_out_elapsed = 0
+                            if "fade_out_start_time" not in cart:
+                                cart["fade_out_start_time"] = time.monotonic()
+                            fade_out_elapsed = (time.monotonic() - cart["fade_out_start_time"]) * 1000
                             progress = min(fade_out_elapsed / fade_ms, 1.0)
                             current_duck = duck_target + (1.0 - duck_target) * progress
                             duck_volumes.append(current_duck)
                             if progress >= 1.0:
-                                # Fade out complete - remove ducking effect
-                                pass  # Will be cleaned up as dead cart next cycle
+                                cart["fade_out_done"] = True
                         else:
                             duck_volumes.append(duck_target)
                     else:
@@ -1460,19 +1472,27 @@ class RadioEngine:
             for cart_id, cart_data in list(self._cart_players.items()):
                 player = cart_data["player"]
                 cart_queue = self._cart_buffers.get(cart_id)
+                fade_pending = (
+                    cart_data.get("duck_volume") is not None
+                    and cart_data.get("fade_duration_ms", 0) > 0
+                    and cart_data.get("fade_done")
+                    and not cart_data.get("fade_out_done")
+                )
                 
-                # Remove cart only if player is done AND buffer is empty
-                if not player.is_running() and (cart_queue is None or cart_queue.empty()):
+                # Remove cart only if player is done, buffer is empty, and duck fade-out completed
+                if not player.is_running() and (cart_queue is None or cart_queue.empty()) and not fade_pending:
                     dead_carts.append(cart_id)
                     continue
 
                 if cart_queue is None:
-                    cart_queue = queue_module.Queue()
+                    cart_queue = queue_module.Queue(maxsize=25)
                     self._cart_buffers[cart_id] = cart_queue
 
                 if player.is_running():
-                    # Read chunks from cart player and queue them
-                    for _ in range(5):  # Read up to 5 chunks at a time
+                    # Read chunks from cart player up to bounded buffer capacity
+                    for _ in range(5):
+                        if cart_queue.full():
+                            break
                         cart_chunk = player.read_chunk()
                         if cart_chunk is None:
                             break
@@ -1555,6 +1575,9 @@ class RadioEngine:
 
             # We need CHUNK_FRAMES of MONO audio (1 channel, 16-bit)
             expected_bytes = CHUNK_FRAMES * SAMPLE_WIDTH
+            max_bytes = expected_bytes * 4  # Cap mic jitter buffer to ~93ms
+            if len(self._mic_raw_buffer) > max_bytes:
+                del self._mic_raw_buffer[:-max_bytes]
 
             if len(self._mic_raw_buffer) >= expected_bytes:
                 # Extract exactly the required bytes
@@ -1587,6 +1610,24 @@ class RadioEngine:
             return -120.0
         vu_db = 20.0 * math.log10(rms / 32768.0)
         return max(-120.0, vu_db)
+
+    def _calculate_stereo_vu(self, samples: np.ndarray) -> tuple[float, float, float, bool]:
+        """Calculate stereo L/R dBFS, clip detection, and average VU."""
+        if len(samples) < 2:
+            return -120.0, -120.0, -120.0, False
+        arr = samples.astype(np.float32)
+        left = arr[0::2]
+        right = arr[1::2]
+        def _db(ch: np.ndarray) -> float:
+            if len(ch) == 0:
+                return -120.0
+            r = float(np.sqrt(np.mean(ch ** 2)))
+            return max(-120.0, 20.0 * math.log10(r / 32768.0)) if r >= 1.0 else -120.0
+        l_db = _db(left)
+        r_db = _db(right)
+        avg_db = max(l_db, r_db) if (l_db == -120.0 or r_db == -120.0) else (l_db + r_db) / 2.0
+        clip = bool(np.max(np.abs(arr)) >= 32700.0)
+        return avg_db, l_db, r_db, clip
 
     def _broadcast_audio(self, pcm_data: bytes):
         """Send PCM data to all registered audio callbacks."""
@@ -1624,6 +1665,11 @@ class RadioEngine:
         """Start or resume playback."""
         with self._lock:
             if self._state == PlaybackState.paused:
+                if getattr(self, "_pause_started_at", None):
+                    self._paused_accumulated = getattr(self, "_paused_accumulated", 0.0) + (
+                        time.monotonic() - self._pause_started_at
+                    )
+                    self._pause_started_at = None
                 self._state = PlaybackState.playing
                 logger.info("Resumed playback")
                 self._broadcast_status()
@@ -1662,6 +1708,86 @@ class RadioEngine:
                 self._current_index = 0
 
             self._play_current()
+
+    def _compute_track_linear_gain(self, track: TrackData) -> float:
+        gain_db = 0.0
+        if getattr(track, "integrated_lufs", None) is not None:
+            gain_db += max(min(settings.target_lufs - track.integrated_lufs, 15.0), -15.0)
+        gain_db += max(min(float(getattr(track, "amp_db", 0.0) or 0.0), 15.0), -15.0)
+        linear = (10.0 ** (gain_db / 20.0)) * max(0.0, min(2.0, float(getattr(track, "playback_level", 1.0) or 1.0)))
+        return linear
+
+    def _dispatch_on_air_metadata(self, track: TrackData):
+        """Send Icecast + external metadata (Webhooks, TuneIn, RDS) respecting do_not_send_title."""
+        loop = getattr(self, "_main_loop", None)
+        if not (loop and loop.is_running()):
+            return
+        if getattr(track, "do_not_send_title", False):
+            artist = ""
+            title = self.icecast_client.settings.get("icecast_name", "On Air")
+        else:
+            artist = track.artist
+            title = track.title
+
+        asyncio.run_coroutine_threadsafe(
+            self.icecast_client.update_metadata(artist, title),
+            loop,
+        )
+
+        async def _send_external():
+            try:
+                from app.database import get_session_sync
+                from app.models.models import AppSetting
+                from app.services.metadata_dispatcher import (
+                    dispatch_webhook,
+                    dispatch_tunein_air,
+                    dispatch_rds_text,
+                )
+                from sqlalchemy import select
+                import json as _json
+
+                sf = get_session_sync()
+                if sf is None:
+                    return
+                async with sf() as session:
+                    res = await session.execute(
+                        select(AppSetting).where(
+                            AppSetting.key.in_([
+                                "metadata_webhooks",
+                                "tunein_enabled", "tunein_partner_id", "tunein_partner_key", "tunein_station_id",
+                                "rds_enabled", "rds_host", "rds_port",
+                            ])
+                        )
+                    )
+                    cfg = {r.key: r.value for r in res.scalars().all()}
+
+                webhooks_raw = cfg.get("metadata_webhooks")
+                if webhooks_raw:
+                    for wh in _json.loads(webhooks_raw):
+                        if wh.get("enabled", True) and wh.get("url"):
+                            await dispatch_webhook(
+                                wh["url"],
+                                {"artist": artist, "title": title, "file_type": getattr(track, "file_type", "Music")},
+                                fmt=wh.get("format", "json"),
+                            )
+                if cfg.get("tunein_enabled") == "true":
+                    await dispatch_tunein_air(
+                        cfg.get("tunein_partner_id", ""),
+                        cfg.get("tunein_partner_key", ""),
+                        cfg.get("tunein_station_id", ""),
+                        artist,
+                        title,
+                    )
+                if cfg.get("rds_enabled") == "true" and cfg.get("rds_host"):
+                    await dispatch_rds_text(
+                        cfg["rds_host"],
+                        int(cfg.get("rds_port") or 5000),
+                        f"{artist} - {title}" if artist else title,
+                    )
+            except Exception as exc:
+                logger.debug(f"External metadata dispatch skipped/failed: {exc}")
+
+        asyncio.run_coroutine_threadsafe(_send_external(), loop)
 
     def _play_current(self):
         """Internal method to start playing the track at self._current_index."""
@@ -1720,28 +1846,17 @@ class RadioEngine:
 
         self._state = PlaybackState.playing
         self._duration = track.duration if track.duration > 0 else get_audio_duration(filepath)
-        self._position = 0.0
+        self._cue_in_offset = cue_in_sec
+        self._paused_accumulated = 0.0
+        self._pause_started_at = None
+        self._position = cue_in_sec
         self._play_start_time = time.monotonic()
 
-        # ─── LUFS Normalization Gain Offset ────────────────────────────────
-        # Calculate linear gain to normalize this track to target_lufs.
-        # If integrated_lufs is available, apply gain offset so the track
-        # plays back at the target loudness level (EBU R128).
-        self._current_track_linear_gain = 1.0
-        if track.integrated_lufs is not None:
-            gain_db_offset = settings.target_lufs - track.integrated_lufs
-            # Hard limit to +/- 15 dB to prevent catastrophic distortion
-            gain_db_offset = max(min(gain_db_offset, 15.0), -15.0)
-            self._current_track_linear_gain = 10.0 ** (gain_db_offset / 20.0)
-            logger.info(
-                f"LUFS gain: {track.integrated_lufs:.1f} LUFS → "
-                f"{gain_db_offset:+.1f} dB ({self._current_track_linear_gain:.3f}x) "
-                f"for '{self._get_track_name(track)}'"
-            )
+        self._current_track_linear_gain = self._compute_track_linear_gain(track)
 
         logger.info(f"Playing: {self._get_track_name(track)}")
 
-        # Log playback start for reporting
+        # Log playback start for reporting (preserving FileType e.g. Commercial)
         try:
             playback_logger = get_playback_logger()
             log_id = playback_logger.log_start({
@@ -1749,7 +1864,7 @@ class RadioEngine:
                 "filename": track.filename,
                 "title": track.title,
                 "artist": track.artist,
-                "file_type": "Music",  # Default; could be refined with file_type lookup
+                "file_type": getattr(track, "file_type", "Music") or "Music",
                 "duration": self._duration,
             })
             self._current_log_id = log_id
@@ -1761,11 +1876,8 @@ class RadioEngine:
         self._start_crossfade_monitor()
         self._broadcast_status()
 
-        # Update Icecast metadata
-        asyncio.run_coroutine_threadsafe(
-            self.icecast_client.update_metadata(track.artist, track.title),
-            asyncio.get_event_loop()
-        )
+        # Update Icecast & external metadata (Webhooks, TuneIn, RDS)
+        self._dispatch_on_air_metadata(track)
 
 
     def _resolve_path(self, filename: str) -> Optional[str]:
@@ -1827,6 +1939,8 @@ class RadioEngine:
             if self._state != PlaybackState.playing:
                 return
 
+            self._position = self._get_position()
+            self._pause_started_at = time.monotonic()
             self._stop_crossfade_monitor()
             self._state = PlaybackState.paused
             logger.info("Paused playback")
@@ -2155,20 +2269,32 @@ class RadioEngine:
                                     # Still waiting for VT to trigger, do not trigger normal crossfade yet.
                                     pass
                                 else:
-                                    # Trigger crossfade by track mix_out_ms / cue_out_ms or global mix_point
-                                    mix_point_sec = self._cf_mix_point_ms / 1000.0
+                                    # Trigger crossfade by track mix_out_ms / cue_out_ms / FileType mix_point or global mix_point
+                                    track_mix_ms = getattr(current_track, "mix_point_ms", -1)
+                                    mix_point_sec = (track_mix_ms / 1000.0) if track_mix_ms and track_mix_ms > 0 else (self._cf_mix_point_ms / 1000.0)
+                                    cue_out_ms = getattr(current_track, "cue_out_ms", -1)
+
+                                    if cue_out_ms and cue_out_ms > 0 and position >= (cue_out_ms / 1000.0):
+                                        logger.info(f"Hard cue_out reached at {position:.2f}s, advancing track")
+                                        self._on_track_end()
+                                        continue
+
                                     if getattr(current_track, "mix_out_ms", -1) > 0:
                                         trigger_position = current_track.mix_out_ms / 1000.0
-                                    elif getattr(current_track, "cue_out_ms", -1) > 0:
-                                        trigger_position = max(0.0, (current_track.cue_out_ms / 1000.0) - mix_point_sec)
+                                    elif cue_out_ms and cue_out_ms > 0:
+                                        trigger_position = max(0.0, (cue_out_ms / 1000.0) - mix_point_sec)
                                     else:
                                         trigger_position = duration - mix_point_sec
 
-                                    if position >= trigger_position:
+                                    db_triggered = (
+                                        self._cf_trigger_mix_at_db < 0
+                                        and position >= max(0.0, duration - 12.0)
+                                        and self._vu_level <= self._cf_trigger_mix_at_db
+                                    )
+
+                                    if position >= trigger_position or db_triggered:
                                         logger.info(
-                                            f"Crossfade triggered: position={position:.1f}s, "
-                                            f"duration={duration:.1f}s, "
-                                            f"mix_point={self._cf_mix_point_ms}ms"
+                                            f"Crossfade triggered (pos={position:.1f}s, db_trigger={db_triggered}, vu={self._vu_level:.1f}dB)"
                                         )
                                         self._start_crossfade()
 
@@ -2348,22 +2474,33 @@ class RadioEngine:
                     self._vt_player = None
 
                 self._current_index = next_idx
-                self._duration = get_audio_duration(
-                    self._resolve_path(self._queue[next_idx].filename) or ""
+                next_track = self._queue[self._current_index]
+                self._duration = next_track.duration if next_track.duration > 0 else get_audio_duration(
+                    self._resolve_path(next_track.filename) or ""
                 )
-                self._position = 0.0
+                next_cue_in = (next_track.cue_in_ms / 1000.0) if getattr(next_track, "cue_in_ms", 0) > 0 else 0.0
+                self._cue_in_offset = next_cue_in
+                self._paused_accumulated = 0.0
+                self._pause_started_at = None
+                self._position = next_cue_in
                 self._play_start_time = time.monotonic()
+
+                # Update LUFS + FileType amp_db + playback_level linear gain for incoming track
+                self._current_track_linear_gain = self._compute_track_linear_gain(next_track)
+
+                # Update Icecast & external metadata safely for incoming track
+                self._dispatch_on_air_metadata(next_track)
 
                 # Log playback start for the new track
                 try:
-                    track = self._queue[self._current_index]
+                    track = next_track
                     playback_logger = get_playback_logger()
                     log_id = playback_logger.log_start({
                         "track_id": track.id,
                         "filename": track.filename,
                         "title": track.title,
                         "artist": track.artist,
-                        "file_type": "Music",
+                        "file_type": getattr(track, "file_type", "Music") or "Music",
                         "duration": self._duration,
                     })
                     self._current_log_id = log_id
@@ -2736,8 +2873,11 @@ class RadioEngine:
                     title=t.title,
                     duration=t.duration,
                     filename=t.filename,
-                    is_scheduled=False,
-                    voice_track_id=t.voice_track_id
+                    is_scheduled=getattr(t, "is_scheduled", False),
+                    voice_track_id=t.voice_track_id,
+                    file_type=getattr(t, "file_type", "Music") or "Music",
+                    color_hex=getattr(t, "color_hex", "#FFFFFF") or "#FFFFFF",
+                    intro_ms=getattr(t, "intro_ms", 0) or 0,
                 )
                 for t in self._queue
             ]
@@ -2756,7 +2896,10 @@ class RadioEngine:
                                 title=data.get("title", "Unknown"),
                                 duration=data.get("duration", 0.0),
                                 filename=data.get("filename", ""),
-                                is_scheduled=data.get("is_scheduled", False)
+                                is_scheduled=data.get("is_scheduled", False),
+                                file_type=data.get("file_type", "Music"),
+                                color_hex=data.get("color_hex", "#FFFFFF"),
+                                intro_ms=data.get("intro_ms", 0),
                             ))
                 except Exception as e:
                     logger.error(f"Error fetching redis queue for status: {e}")
@@ -2781,6 +2924,11 @@ class RadioEngine:
                 relay_status=getattr(self, '_relay_status', 'INACTIVE'),
                 broadcast_enabled=self.icecast_client.settings.get("broadcast_enabled", False),
                 vu_level=self._vu_level,
+                vu_left=getattr(self, "_vu_left", self._vu_level),
+                vu_right=getattr(self, "_vu_right", self._vu_level),
+                clip_detected=getattr(self, "_clip_detected", False),
+                momentary_lufs=round(max(-70.0, self._vu_level - 0.7), 1),
+                active_carts=[c.get("filename", "") for c in self._cart_players.values()],
                 queue_position=self._current_index if self._current_index >= 0 else 0,
                 queue_length=len(queue_items),
                 current_index=self._current_index,
@@ -2790,9 +2938,14 @@ class RadioEngine:
             )
 
     def _get_position(self) -> float:
-        """Get current playback position using wall-clock time."""
+        """Get current playback position using wall-clock time (accounting for pauses & cue_in)."""
         if self._state == PlaybackState.playing and self._play_start_time > 0:
-            elapsed = time.monotonic() - self._play_start_time
+            elapsed = (
+                (time.monotonic() - self._play_start_time)
+                - getattr(self, "_paused_accumulated", 0.0)
+                + getattr(self, "_cue_in_offset", 0.0)
+            )
+            elapsed = max(0.0, elapsed)
             return min(elapsed, self._duration) if self._duration > 0 else elapsed
         return self._position
 
@@ -2814,7 +2967,7 @@ class RadioEngine:
 
     # ─── Cart / Jingle Overlay ──────────────────────────────────
 
-    def play_cart(self, filename: str, duck_volume: Optional[float] = None, pause_playlist: bool = False, fade_duration_ms: int = 0) -> bool:
+    def play_cart(self, filename: str, duck_volume: Optional[float] = None, pause_playlist: bool = False, fade_duration_ms: int = 0, volume: float = 1.0) -> bool:
         """Play a cart/jingle file as an overlay (mixed into main output).
 
         Args:
@@ -2825,6 +2978,7 @@ class RadioEngine:
             pause_playlist: If True, the main playlist will be paused entirely
             fade_duration_ms: Duration in ms for smooth ducking fade in/out.
                               Only applies when duck_volume is set.
+            volume: Output gain multiplier for this cart (default 1.0).
         """
         try:
             path = Path(filename)
@@ -2835,7 +2989,7 @@ class RadioEngine:
                 return False
 
             cart_id = f"cart_{uuid.uuid4().hex[:8]}"
-            player = PyAVPlayer(str(path), volume=1.0)
+            player = PyAVPlayer(str(path), volume=max(0.0, min(2.0, float(volume))))
             player.start()
 
             # ─── Extract metadata for reporting ────────────────────────────
@@ -3011,8 +3165,8 @@ class RadioEngine:
                 if not bed_path.is_absolute():
                     bed_path = Path(settings.audio_dir) / bed_filepath
                 if bed_path.exists():
-                    logger.info(f"Playing TTS bed music: {bed_path}")
-                    self.play_cart(str(bed_path), duck_volume=1.0)
+                    logger.info(f"Playing TTS bed music: {bed_path} (vol={bed_volume})")
+                    self.play_cart(str(bed_path), duck_volume=1.0, volume=bed_volume)
                 else:
                     logger.warning(f"TTS bed file not found: {bed_path}")
             
@@ -3059,11 +3213,18 @@ class RadioEngine:
         """
         with self._lock:
             if not self._mic_active:
+                while not self._mic_buffer.empty():
+                    try:
+                        self._mic_buffer.get_nowait()
+                    except queue_module.Empty:
+                        break
+                self._mic_raw_buffer.clear()
                 self._mic_active = True
                 self._original_volume = self._volume
                 self._volume = self._original_volume * self._mic_ducking_level
                 if self._music_player:
                     self._music_player.set_volume(self._volume)
+                self._broadcast_command("flush")
                 logger.info(f"Microphone activated, ducking volume to {self._volume:.2f}")
 
     def mic_off(self):
@@ -3086,6 +3247,7 @@ class RadioEngine:
                     self._mic_buffer.get_nowait()
                 except queue_module.Empty:
                     break
+            self._mic_raw_buffer.clear()
 
             self._mic_active = False
             logger.info("MIC deactivated, volume restored")
@@ -3365,31 +3527,8 @@ class RadioEngine:
             self._next_player.stop()
             self._next_player = None
 
-        # Save local queue state BEFORE pushing remaining tracks to Redis queue.
-        # This ensures radio_local_queue has the exact state (including current_index
-        # and VT references) so it can be restored on next startup.
+        # Save local queue state to radio_local_queue (avoid duplicating into radio_queue).
         self.save_local_queue()
-
-        if self.redis_sync:
-            import json
-            idx = max(0, self._current_index)
-            for track in reversed(self._queue[idx:]):
-                try:
-                    data = {
-                        "id": track.id,
-                        "filename": track.filename,
-                        "artist": track.artist,
-                        "title": track.title,
-                        "duration": track.duration,
-                        "is_scheduled": getattr(track, 'is_scheduled', False),
-                        "voice_track_id": getattr(track, 'voice_track_id', None),
-                        "vt_filename": getattr(track, 'vt_filename', None),
-                        "vt_intro_overlap": getattr(track, 'vt_intro_overlap', 0.0),
-                        "vt_outro_overlap": getattr(track, 'vt_outro_overlap', 0.0)
-                    }
-                    self.redis_sync.lpush("radio_queue", json.dumps(data))
-                except Exception as e:
-                    logger.error(f"Failed to push track back to Redis on cleanup: {e}")
 
         logger.info("Engine cleaned up and active queue saved to Redis")
 

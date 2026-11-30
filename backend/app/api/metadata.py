@@ -26,6 +26,44 @@ class WebhookConfig(BaseModel):
     format: str = "json"  # json | xml | txt
 
 
+class BroadcastOutputsConfig(BaseModel):
+    tunein_enabled: bool = False
+    tunein_partner_id: str = ""
+    tunein_partner_key: str = ""
+    tunein_station_id: str = ""
+    rds_enabled: bool = False
+    rds_host: str = ""
+    rds_port: int = 5000
+    rds_protocol: str = "tcp"  # tcp | udp
+
+
+@router.get("/api/metadata/broadcast-outputs", response_model=BroadcastOutputsConfig)
+async def get_broadcast_outputs(user=Depends(require_permission(PERM_EDIT_SETTINGS))):
+    redis = get_redis()
+    if not redis:
+        return BroadcastOutputsConfig()
+    raw = await redis.get("metadata_broadcast_outputs")
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode()
+    if raw:
+        try:
+            return BroadcastOutputsConfig(**json.loads(raw))
+        except Exception:
+            pass
+    return BroadcastOutputsConfig()
+
+
+@router.put("/api/metadata/broadcast-outputs", response_model=BroadcastOutputsConfig)
+async def update_broadcast_outputs(
+    config: BroadcastOutputsConfig,
+    user=Depends(require_permission(PERM_EDIT_SETTINGS)),
+):
+    redis = get_redis()
+    if redis:
+        await redis.set("metadata_broadcast_outputs", config.model_dump_json())
+    return config
+
+
 @router.get("/api/metadata/webhooks", response_model=WebhookConfig)
 async def get_webhook_config(user=Depends(require_permission(PERM_EDIT_SETTINGS))):
     redis = get_redis()

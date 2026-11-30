@@ -1,10 +1,13 @@
-# docker-compose.yml for Cloud Radio ALOM (Cloud/Native version)
-# No local audio hardware required - MIC comes from browser via WebSocket
-# Audio output uses fakesink (no local playback needed)
+# docker-compose.yml for Cloud Radio ALOM (Cloud/Native version, v2.0.0)
+# No local audio hardware required - MIC comes from browser via WebSocket (/ws/mic)
+# Audio engine uses PyAV + NumPy + SciPy (3-band LR4 Multiband DSP) -> PCM WebSocket & Icecast
 # Build images first:
 #   docker build -t cloud-radio-alom-backend:v1.0.0 ./backend
 #   docker build -t cloud-radio-alom-frontend:v1.0.0 -f frontend/Dockerfile ./frontend
-# Then run: docker compose up
+# Run app: docker compose up -d
+# Run automated tests (see ./UAT/README.md):
+#   docker compose --profile tests build uat-tests && docker compose --profile tests run --rm uat-tests
+#   docker compose --profile e2e build playwright-tests && docker compose --profile e2e run --rm playwright-tests
 
 services:
   db:
@@ -97,8 +100,9 @@ services:
       retries: 3
       start_period: 15s
 
+  # Master test guide & coverage index: ./UAT/README.md
   uat-tests:
-    profiles: ["tests"]
+    profiles: [ "tests" ]
     build:
       context: ./UAT/backend-pytest
       dockerfile: Dockerfile
@@ -119,6 +123,7 @@ services:
       - "3000:3000"
     volumes:
       - ./frontend/src:/app/src
+      - ./frontend/tailwind.config.ts:/app/tailwind.config.ts:ro
       - ./audio:/audio
       - ./frontend/public:/app/public
       - /media/BACKUP/001_mchoc/MusicaVideo/MiMusica/:/musica:ro
@@ -130,8 +135,9 @@ services:
       - WATCHPACK_POLLING=${WATCHPACK_POLLING}
     restart: unless-stopped
 
+  # E2E browser suite against live stack (01-13 specs) — see ./UAT/README.md
   playwright-tests:
-    profiles: ["e2e"]
+    profiles: [ "e2e" ]
     build:
       context: ./UAT/playwright-e2e
       dockerfile: Dockerfile
@@ -151,3 +157,22 @@ services:
       - ./UAT/playwright-e2e/playwright-report:/tests/playwright-report
       - ./UAT/playwright-e2e/test-results:/tests/test-results
     ipc: host
+
+  # Optional HTTPS/WSS Reverse Proxy (enable with: docker compose --profile proxy up -d)
+  caddy:
+    profiles: [ "proxy" ]
+    image: caddy:2-alpine
+    container_name: cloud-radio-alom-caddy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - RADIO_DOMAIN=${RADIO_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/caddy_data:/data
+      - ./caddy/caddy_config:/config
+    depends_on:
+      - backend
+      - frontend
+    restart: unless-stopped

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useCallback } from 'react';
+import { useI18n } from '../../lib/I18nContext';
 
 interface DrawerProps {
   /** Whether the drawer is open */
@@ -27,6 +28,7 @@ export function Drawer({
   children,
   width = 480,
 }: DrawerProps) {
+  const { dict } = useI18n();
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -68,7 +70,7 @@ export function Drawer({
           <button
             onClick={onClose}
             className="text-studio-text-dim hover:text-studio-text text-lg leading-none p-1 transition-colors"
-            title="Close"
+            title={dict.common.close}
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M18 6L6 18M6 6l12 12" />

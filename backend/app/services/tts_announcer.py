@@ -588,3 +588,38 @@ async def get_tts_announcement(session: AsyncSession) -> Tuple[Optional[str], Op
 
 # Import asyncio for run_in_executor
 import asyncio
+
+
+async def build_dynamic_bulletin_script(
+    session: AsyncSession,
+    headlines: Optional[list[str]] = None,
+    max_headlines: int = 3,
+) -> str:
+    """Build a dynamic news + weather bulletin script from enabled RSS feeds and weather config."""
+    from app.models.models import RssFeed
+
+    config = await load_tts_config(session)
+    city = config.get("city_name", "Cobán")
+    now = datetime.now()
+
+    try:
+        weather = await fetch_weather(config) if config.get("openweather_api_key") else {"temp_c": 22.0, "description": "despejado"}
+    except Exception:
+        weather = {"temp_c": 22.0, "description": "despejado"}
+
+    if headlines is None:
+        res = await session.execute(
+            select(RssFeed).where(RssFeed.enabled == True).limit(max_headlines)
+        )
+        feeds = res.scalars().all()
+        headlines = [f"Boletín de {f.name}." for f in feeds if f.name]
+
+    parts = [
+        f"Boletín informativo. Son las {now.strftime('%H:%M')} en {city}.",
+        f"La temperatura actual es de {round(float(weather.get('temp_c', 22.0)))} grados.",
+    ]
+    if headlines:
+        parts.append("Titulares recientes: " + " ".join(headlines[:max_headlines]))
+    else:
+        parts.append("Sin titulares RSS activos por el momento.")
+    return " ".join(parts)

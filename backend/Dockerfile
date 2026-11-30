@@ -25,6 +25,11 @@ RUN pip install --no-cache-dir --break-system-packages -r requirements.txt
 # Copy application code
 COPY . .
 
+# Run as non-root user (uid 1000) for production hardening
+RUN groupadd -g 1000 appuser && useradd -u 1000 -g 1000 -m -s /bin/bash appuser \
+    && chown -R appuser:appuser /app
+USER appuser
+
 # Expose port
 EXPOSE 8000
 

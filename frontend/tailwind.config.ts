@@ -1,6 +1,7 @@
 import type { Config } from 'tailwindcss'
 
 const config: Config = {
+  darkMode: 'class',
   content: [
     './src/pages/**/*.{js,ts,jsx,tsx,mdx}',
     './src/components/**/*.{js,ts,jsx,tsx,mdx}',
@@ -9,20 +10,23 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        // Premium Dark studio theme colors
+        // Studio theme colors (RGB variables support Tailwind opacity modifiers)
         'studio': {
-          'bg': '#0B0D11', // Deep almost black
-          'surface': '#15181F', // Slightly raised
-          'surface-2': '#1F242F', // Raised cards
-          'border': '#2D323E',
-          'text': '#E2E8F0',
-          'text-dim': '#94A3B8',
-          'accent': '#06B6D4', // Electric Cyan
-          'accent-hover': '#22D3EE',
-          'danger': '#EF4444', // Broadcast Red
-          'warning': '#F59E0B',
-          'info': '#3B82F6',
-          'success': '#10B981', // Live Green
+          'bg': 'rgb(var(--studio-bg-rgb) / <alpha-value>)',
+          'surface': 'rgb(var(--studio-surface-rgb) / <alpha-value>)',
+          'surface-2': 'rgb(var(--studio-surface-2-rgb) / <alpha-value>)',
+          'border': 'rgb(var(--studio-border-rgb) / <alpha-value>)',
+          'text': 'rgb(var(--studio-text-rgb) / <alpha-value>)',
+          'text-dim': 'rgb(var(--studio-text-dim-rgb) / <alpha-value>)',
+          'deck-bg': 'rgb(var(--studio-deck-bg-rgb) / <alpha-value>)',
+          'deck-header': 'rgb(var(--studio-deck-header-rgb) / <alpha-value>)',
+          'waveform-bg': 'rgb(var(--studio-waveform-bg-rgb) / <alpha-value>)',
+          'accent': 'rgb(var(--studio-accent-rgb) / <alpha-value>)',
+          'accent-hover': 'rgb(var(--studio-accent-hover-rgb) / <alpha-value>)',
+          'danger': 'rgb(var(--studio-danger-rgb) / <alpha-value>)',
+          'warning': 'rgb(var(--studio-warning-rgb) / <alpha-value>)',
+          'info': 'rgb(var(--studio-info-rgb) / <alpha-value>)',
+          'success': 'rgb(var(--studio-success-rgb) / <alpha-value>)',
         },
         'vu': {
           'low': '#00d4aa',

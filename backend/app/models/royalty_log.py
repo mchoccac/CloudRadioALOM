@@ -44,7 +44,7 @@ class RoyaltyLog(Base):
     album: Mapped[str] = mapped_column(String(512), default="")
 
     # ISRC (International Standard Recording Code) — optional, from metadata
-    isrc: Mapped[str] = mapped_column(String(32), default="", index=True)
+    isrc: Mapped[str] = mapped_column(String(32), default="")
 
     # Composers / publishers (for songwriter royalties)
     composer: Mapped[str] = mapped_column(String(512), default="")
@@ -52,11 +52,11 @@ class RoyaltyLog(Base):
 
     # File metadata
     file_extension: Mapped[str] = mapped_column(String(10), default="")
-    file_type: Mapped[str] = mapped_column(String(64), default="Music", index=True)
+    file_type: Mapped[str] = mapped_column(String(64), default="Music")
     duration: Mapped[float] = mapped_column(Float, default=0.0)
 
     # Timing
-    played_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    played_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     duration_played: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
     __table_args__ = (

@@ -6,7 +6,7 @@ test.describe('Auto-DJ Pro Separation & Format Clocks (Fase 2)', () => {
     await loginAsAdmin(page);
     await openSettingsPanel(page, 'Auto-DJ...');
 
-    await expect(page.getByText('Intelligent Auto-DJ')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Intelligent Auto-DJ').first()).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText(/Separation Rules/i)).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText(/Hourly Format Clocks/i)).toBeVisible({ timeout: 10_000 });
   });

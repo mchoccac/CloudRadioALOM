@@ -143,24 +143,22 @@ class LibraryScanner:
         updated = 0
         errors = 0
 
-        # Collect all audio files (skip macOS junk files and hidden files)
-        audio_files: List[Path] = []
-        if recursive:
-            for f in scan_path.rglob("*"):
-                # Skip hidden files/dirs (starting with .) and macOS resource forks
-                if any(part.startswith(".") for part in f.parts):
+        import asyncio
+
+        def _collect_audio_files() -> List[Path]:
+            collected: List[Path] = []
+            iterator = scan_path.rglob("*") if recursive else scan_path.iterdir()
+            for f in iterator:
+                if recursive and any(part.startswith(".") for part in f.parts):
                     continue
-                # Skip macOS DS_Store and AppleDouble files
                 if f.name == ".DS_Store" or f.name.startswith("._"):
                     continue
                 if f.is_file() and f.suffix.lower() in file_types:
-                    audio_files.append(f)
-        else:
-            for f in scan_path.iterdir():
-                if f.name == ".DS_Store" or f.name.startswith("._"):
-                    continue
-                if f.is_file() and f.suffix.lower() in file_types:
-                    audio_files.append(f)
+                    collected.append(f)
+            return collected
+
+        # Collect all audio files off the event loop
+        audio_files = await asyncio.to_thread(_collect_audio_files)
 
         logger.info(f"Found {len(audio_files)} audio files in {path}")
 
@@ -194,14 +192,15 @@ class LibraryScanner:
         
         Returns: "added", "updated", or "skipped"
         """
+        import asyncio
         abs_path = str(file_path.absolute())
-        stat = file_path.stat()
+        stat = await asyncio.to_thread(file_path.stat)
 
         # Check if file already exists in database
         existing = await self._find_by_path(abs_path)
 
-        # Extract metadata
-        metadata = self._extract_metadata(file_path)
+        # Extract metadata off the event loop
+        metadata = await asyncio.to_thread(self._extract_metadata, file_path)
 
         # Auto-detect cue_in_ms / cue_out_ms (silence trim) off the event loop
         if not existing or not existing.silence_trimmed:

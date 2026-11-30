@@ -544,3 +544,38 @@ def _generate_royalty_xml(logs, start_date: str, end_date: str) -> tuple:
     period = f"{start_date}_to_{end_date}" if start_date != "all" else "all"
     filename = f"royalty_report_{period}.xml"
     return content, "application/xml; charset=utf-8", filename
+
+
+@router.get("/audience")
+async def get_audience_telemetry(
+    limit: int = Query(50, ge=1, le=500),
+    session: AsyncSession = Depends(get_session),
+):
+    """Get Icecast listener telemetry snapshots and summary stats."""
+    from app.models.models import ListenerSnapshot
+    res = await session.execute(
+        select(ListenerSnapshot)
+        .order_by(ListenerSnapshot.recorded_at.desc())
+        .limit(limit)
+    )
+    rows = res.scalars().all()
+    listeners_list = [r.listeners for r in rows]
+    peak = max([r.peak_listeners for r in rows], default=0)
+    avg = round(sum(listeners_list) / len(listeners_list), 1) if listeners_list else 0.0
+    latest = rows[0].listeners if rows else 0
+    return {
+        "latest_listeners": latest,
+        "peak_listeners": peak,
+        "avg_listeners": avg,
+        "snapshots": [
+            {
+                "id": r.id,
+                "recorded_at": r.recorded_at.isoformat() if r.recorded_at else None,
+                "listeners": r.listeners,
+                "peak_listeners": r.peak_listeners,
+                "mount": r.mount,
+                "current_track": r.current_track,
+            }
+            for r in rows
+        ],
+    }

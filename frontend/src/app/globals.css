@@ -1,10 +1,63 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
-
 @layer base {
+  :root,
+  html.dark {
+    color-scheme: dark;
+    --studio-bg-rgb: 11 13 17;
+    --studio-surface-rgb: 21 24 31;
+    --studio-surface-2-rgb: 31 36 47;
+    --studio-border-rgb: 45 50 62;
+    --studio-text-rgb: 226 232 240;
+    --studio-text-dim-rgb: 148 163 184;
+    --studio-deck-bg-rgb: 17 20 27;
+    --studio-deck-header-rgb: 26 29 36;
+    --studio-waveform-bg-rgb: 11 13 17;
+    --studio-accent-rgb: 6 182 212;
+    --studio-accent-hover-rgb: 34 211 238;
+    --studio-danger-rgb: 239 68 68;
+    --studio-warning-rgb: 245 158 11;
+    --studio-info-rgb: 59 130 246;
+    --studio-success-rgb: 16 185 129;
+
+    --studio-bg: rgb(var(--studio-bg-rgb));
+    --studio-surface: rgb(var(--studio-surface-rgb));
+    --studio-surface-2: rgb(var(--studio-surface-2-rgb));
+    --studio-border: rgb(var(--studio-border-rgb));
+    --studio-text: rgb(var(--studio-text-rgb));
+    --studio-text-dim: rgb(var(--studio-text-dim-rgb));
+  }
+
+  html.light {
+    color-scheme: light;
+    --studio-bg-rgb: 241 245 249;
+    --studio-surface-rgb: 255 255 255;
+    --studio-surface-2-rgb: 226 232 240;
+    --studio-border-rgb: 203 213 225;
+    --studio-text-rgb: 15 23 42;
+    --studio-text-dim-rgb: 71 85 105;
+    --studio-deck-bg-rgb: 255 255 255;
+    --studio-deck-header-rgb: 248 250 252;
+    --studio-waveform-bg-rgb: 226 232 240;
+    --studio-accent-rgb: 14 116 144;
+    --studio-accent-hover-rgb: 21 94 117;
+    --studio-danger-rgb: 220 38 38;
+    --studio-warning-rgb: 180 83 9;
+    --studio-info-rgb: 29 78 216;
+    --studio-success-rgb: 4 120 87;
+
+    --studio-bg: rgb(var(--studio-bg-rgb));
+    --studio-surface: rgb(var(--studio-surface-rgb));
+    --studio-surface-2: rgb(var(--studio-surface-2-rgb));
+    --studio-border: rgb(var(--studio-border-rgb));
+    --studio-text: rgb(var(--studio-text-rgb));
+    --studio-text-dim: rgb(var(--studio-text-dim-rgb));
+  }
+
   * {
     box-sizing: border-box;
   }

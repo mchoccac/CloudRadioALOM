@@ -23,7 +23,7 @@ from app.models.models import AppSetting
 from app.services.stream_archiver import get_archiver, FORMAT_CONFIG
 from app.engine.radio_engine import get_engine
 from app.redis_client import get_redis
-from app.auth.deps import get_current_user
+from app.auth.deps import get_current_user, require_permission, PERM_EDIT_SETTINGS
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +36,25 @@ router = APIRouter(
 
 class ArchiveToggleRequest(BaseModel):
     enabled: bool
+
+
+@router.get("/cloud-status")
+async def get_cloud_backup_status():
+    """Check whether S3/MinIO cloud backup is configured."""
+    from app.services.cloud_backup import get_s3_config, is_s3_configured
+    cfg = get_s3_config()
+    return {
+        "configured": is_s3_configured(),
+        "endpoint": cfg["endpoint"] if cfg["endpoint"] else None,
+        "bucket": cfg["bucket"] if cfg["bucket"] else None,
+    }
+
+
+@router.post("/cloud-sync", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
+async def trigger_cloud_backup_sync():
+    """Sync local archive recordings to configured S3/MinIO bucket."""
+    from app.services.cloud_backup import sync_archive_to_s3
+    return await sync_archive_to_s3()
 
 
 # ─── Helpers: read settings from DB/Redis ────────────────────────────────
@@ -201,7 +220,7 @@ async def download_archive_file(filename: str):
     return FileResponse(str(target_path), filename=target_path.name, media_type="audio/mpeg")
 
 
-@router.post("/toggle")
+@router.post("/toggle", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def toggle_archive(
     request: ArchiveToggleRequest,
     db: AsyncSession = Depends(get_session),

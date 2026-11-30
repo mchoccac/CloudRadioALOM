@@ -43,15 +43,30 @@ async def get_fx_settings():
         raise HTTPException(status_code=500, detail=str(e))
 
 
+async def _persist_dsp_chain(session: AsyncSession, chain) -> None:
+    from app.models.models import DSPConfigDB
+    from sqlalchemy import select
+    config_data = chain.to_dict()
+    result = await session.execute(select(DSPConfigDB).limit(1))
+    db_config = result.scalar_one_or_none()
+    if db_config:
+        db_config.config_json = json.dumps(config_data)
+        db_config.updated_at = datetime.utcnow()
+    else:
+        session.add(DSPConfigDB(config_json=json.dumps(config_data)))
+    await session.commit()
+
+
 @router.put("")
-async def update_fx_settings(config: Dict[str, Any]):
+async def update_fx_settings(config: Dict[str, Any], session: AsyncSession = Depends(get_session)):
     """Update the DSP chain configuration."""
     try:
         chain = get_dsp_chain()
         
         if "effects" in config:
             chain.from_dict(config["effects"])
-            logger.info("FX settings updated")
+            await _persist_dsp_chain(session, chain)
+            logger.info("FX settings updated and persisted")
         
         return {"status": "ok", "effects": chain.to_dict()}
     except Exception as e:
@@ -60,7 +75,7 @@ async def update_fx_settings(config: Dict[str, Any]):
 
 
 @router.put("/effect/{index}")
-async def update_effect(index: int, config: Dict[str, Any]):
+async def update_effect(index: int, config: Dict[str, Any], session: AsyncSession = Depends(get_session)):
     """Update a specific effect by index."""
     try:
         chain = get_dsp_chain()
@@ -75,7 +90,8 @@ async def update_effect(index: int, config: Dict[str, Any]):
         if "params" in config:
             effect.set_params(config["params"])
         
-        logger.info(f"FX effect {index} ({effect.name}) updated")
+        await _persist_dsp_chain(session, chain)
+        logger.info(f"FX effect {index} ({effect.name}) updated and persisted")
         return {"status": "ok", "effect": chain.to_dict()[index]}
     except HTTPException:
         raise
@@ -85,7 +101,7 @@ async def update_effect(index: int, config: Dict[str, Any]):
 
 
 @router.post("/effect/{index}/move")
-async def move_effect(index: int, body: Dict[str, int]):
+async def move_effect(index: int, body: Dict[str, int], session: AsyncSession = Depends(get_session)):
     """Move an effect to a new position."""
     try:
         to_index = body.get("to_index")
@@ -96,7 +112,8 @@ async def move_effect(index: int, body: Dict[str, int]):
         if not chain.move_effect(index, to_index):
             raise HTTPException(status_code=400, detail="Invalid move indices")
         
-        logger.info(f"FX effect moved from {index} to {to_index}")
+        await _persist_dsp_chain(session, chain)
+        logger.info(f"FX effect moved from {index} to {to_index} and persisted")
         return {"status": "ok", "effects": chain.to_dict()}
     except HTTPException:
         raise

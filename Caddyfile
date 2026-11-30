@@ -1,0 +1,12 @@
+# Caddy Reverse Proxy for Cloud Radio ALOM (HTTPS + WSS)
+# Enables Web Audio API (/ws/mic) and Web MIDI API on non-localhost domains.
+{$RADIO_DOMAIN:localhost} {
+	encode gzip
+
+	@backend_paths {
+		path /api/* /ws/* /docs /openapi.json
+	}
+
+	reverse_proxy @backend_paths backend:8000
+	reverse_proxy frontend:3000
+}

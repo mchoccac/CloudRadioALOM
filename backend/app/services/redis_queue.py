@@ -45,16 +45,48 @@ async def add_to_queue(filename: str, is_scheduled: bool = False, voice_track_id
     vt_filename = None
     vt_intro_overlap = 0.0
     vt_outro_overlap = 0.0
-    
-    if voice_track_id:
-        from app.database import get_session_sync
-        from app.models.models import VoiceTrackDB
+    track_meta: Dict[str, Any] = {}
+
+    from app.database import get_session_sync
+    from app.models.models import VoiceTrackDB, MusicTrack, FileType
+    from sqlalchemy import select, or_
+
+    if get_session_sync() is not None:
         async with get_session_sync()() as session:
-            vt = await session.get(VoiceTrackDB, voice_track_id)
-            if vt:
-                vt_filename = vt.filename
-                vt_intro_overlap = vt.intro_overlap
-                vt_outro_overlap = vt.outro_overlap
+            if voice_track_id:
+                vt = await session.get(VoiceTrackDB, voice_track_id)
+                if vt:
+                    vt_filename = vt.filename
+                    vt_intro_overlap = vt.intro_overlap
+                    vt_outro_overlap = vt.outro_overlap
+
+            mt_res = await session.execute(
+                select(MusicTrack, FileType)
+                .outerjoin(FileType, MusicTrack.file_type_id == FileType.id)
+                .where(or_(MusicTrack.filepath == str(audio_path), MusicTrack.filepath == filename))
+                .limit(1)
+            )
+            row = mt_res.first()
+            if row:
+                mt, ft = row
+                track_meta = {
+                    "integrated_lufs": mt.integrated_lufs,
+                    "cue_in_ms": mt.cue_in_ms or 0,
+                    "intro_ms": mt.intro_ms or 0,
+                    "mix_out_ms": mt.mix_out_ms if mt.mix_out_ms is not None else -1,
+                    "cue_out_ms": mt.cue_out_ms if mt.cue_out_ms is not None else -1,
+                    "playback_level": mt.playback_level if mt.playback_level is not None else 1.0,
+                    "isrc": getattr(mt, "isrc", "") or isrc,
+                    "file_type": ft.name if ft else "Music",
+                    "color_hex": ft.color_hex if ft else "#FFFFFF",
+                    "amp_db": ft.amp_db if ft else 0.0,
+                    "fade_in_ms": ft.fade_in_ms if ft else -1,
+                    "fade_out_ms": ft.fade_out_ms if ft else -1,
+                    "mix_point_ms": ft.mix_point_ms if ft else -1,
+                    "do_not_send_title": bool(ft.do_not_send_title) if ft else False,
+                    "do_not_update_playcount": bool(ft.do_not_update_playcount) if ft else False,
+                    "treat_as_voice": bool(ft.treat_as_voice) if ft else False,
+                }
             
     track = {
         "id": str(uuid.uuid4()),
@@ -62,7 +94,7 @@ async def add_to_queue(filename: str, is_scheduled: bool = False, voice_track_id
         "artist": artist,
         "title": title,
         "album": album,
-        "isrc": isrc,
+        "isrc": track_meta.get("isrc", isrc),
         "composer": composer,
         "publisher": publisher,
         "duration": duration,
@@ -70,12 +102,71 @@ async def add_to_queue(filename: str, is_scheduled: bool = False, voice_track_id
         "voice_track_id": voice_track_id,
         "vt_filename": vt_filename,
         "vt_intro_overlap": vt_intro_overlap,
-        "vt_outro_overlap": vt_outro_overlap
+        "vt_outro_overlap": vt_outro_overlap,
+        "integrated_lufs": track_meta.get("integrated_lufs"),
+        "cue_in_ms": track_meta.get("cue_in_ms", 0),
+        "intro_ms": track_meta.get("intro_ms", 0),
+        "mix_out_ms": track_meta.get("mix_out_ms", -1),
+        "cue_out_ms": track_meta.get("cue_out_ms", -1),
+        "playback_level": track_meta.get("playback_level", 1.0),
+        "file_type": track_meta.get("file_type", "Music"),
+        "color_hex": track_meta.get("color_hex", "#FFFFFF"),
+        "amp_db": track_meta.get("amp_db", 0.0),
+        "fade_in_ms": track_meta.get("fade_in_ms", -1),
+        "fade_out_ms": track_meta.get("fade_out_ms", -1),
+        "mix_point_ms": track_meta.get("mix_point_ms", -1),
+        "do_not_send_title": track_meta.get("do_not_send_title", False),
+        "do_not_update_playcount": track_meta.get("do_not_update_playcount", False),
+        "treat_as_voice": track_meta.get("treat_as_voice", False),
     }
     
     await redis.rpush(QUEUE_KEY, json.dumps(track))
     logger.info(f"Added to Redis queue: {title} by {artist}")
     return track
+
+async def update_queue_segue(index: int, segue_params: Dict[str, Any]) -> Dict[str, Any] | None:
+    """Update segue mixing parameters on a specific Redis queue item."""
+    redis = get_redis()
+    if not redis:
+        raise Exception("Redis not connected")
+    items = await get_queue()
+    if not items:
+        return None
+    target_idx = index if 0 <= index < len(items) else len(items) - 1
+    item = items[target_idx]
+    item["segue"] = segue_params
+    if segue_params.get("vt_id"):
+        item["voice_track_id"] = segue_params["vt_id"]
+    item["vt_intro_overlap"] = max(0.0, float(segue_params.get("fade_in_ms", 300)) / 1000.0)
+    item["vt_outro_overlap"] = max(0.0, float(segue_params.get("fade_out_ms", 300)) / 1000.0)
+    await redis.lset(QUEUE_KEY, target_idx, json.dumps(item))
+    return item
+
+
+async def get_queue_segue(index: int) -> Dict[str, Any] | None:
+    """Get segue parameters and neighboring track metadata for a queue item."""
+    items = await get_queue()
+    if not items:
+        return None
+    target_idx = index if 0 <= index < len(items) else len(items) - 1
+    current = items[target_idx]
+    prev_track = items[target_idx - 1] if target_idx > 0 else None
+    next_track = items[target_idx + 1] if target_idx + 1 < len(items) else None
+    segue = current.get("segue") or {
+        "vt_id": current.get("voice_track_id"),
+        "offset_ms": 0,
+        "duck_level": 0.2,
+        "fade_in_ms": int((current.get("vt_intro_overlap") or 0.3) * 1000),
+        "fade_out_ms": int((current.get("vt_outro_overlap") or 0.3) * 1000),
+    }
+    return {
+        "queue_index": index,
+        "segue": segue,
+        "prev_track": prev_track,
+        "current_track": current,
+        "next_track": next_track,
+    }
+
 
 async def pop_next_track() -> Dict[str, Any]:
     """Pop the next track from the front of the queue."""
@@ -193,8 +284,10 @@ async def cross_boundary_reorder(engine, from_idx: int, to_idx: int) -> bool:
             await pipe.execute()
             
         data = json.loads(item_json)
+        from dataclasses import fields as _dc_fields
         from app.engine.radio_engine import TrackData
-        track = TrackData(**data)
+        valid_keys = {f.name for f in _dc_fields(TrackData)}
+        track = TrackData(**{k: v for k, v in data.items() if k in valid_keys})
         
         with engine._lock:
             engine._queue.insert(to_idx, track)
@@ -274,8 +367,11 @@ async def assign_vt_to_queue_item(redis_idx: int, voice_track_id: str, session) 
         
     from app.engine.radio_engine import get_engine
     engine = get_engine()
-    with engine._lock:
-        engine._broadcast_status()
+    lock = getattr(engine, "_lock", None)
+    if lock is not None:
+        with lock:
+            if hasattr(engine, "_broadcast_status"):
+                engine._broadcast_status()
         
     return True
 
@@ -309,7 +405,10 @@ async def remove_vt_from_queue_item(redis_idx: int) -> bool:
         
     from app.engine.radio_engine import get_engine
     engine = get_engine()
-    with engine._lock:
-        engine._broadcast_status()
+    lock = getattr(engine, "_lock", None)
+    if lock is not None:
+        with lock:
+            if hasattr(engine, "_broadcast_status"):
+                engine._broadcast_status()
         
     return True

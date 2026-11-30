@@ -269,10 +269,14 @@ async def proof_of_performance(
             headers={"Content-Disposition": "attachment; filename=proof_of_performance.csv"},
         )
     if format == "html":
+        import html as _html
         tr_html = "".join(
-            f"<tr><td>{r['played_at']}</td><td>{r['client']}</td><td>{r['spot_title']}</td><td>{r['duration_played']}s</td></tr>"
+            f"<tr><td>{_html.escape(str(r['played_at']))}</td>"
+            f"<td>{_html.escape(str(r['client']))}</td>"
+            f"<td>{_html.escape(str(r['spot_title']))}</td>"
+            f"<td>{_html.escape(str(r['duration_played']))}s</td></tr>"
             for r in rows
         )
-        html = f"<html><body><h2>Proof of Performance</h2><table border='1'><tr><th>Played At</th><th>Client</th><th>Spot</th><th>Duration</th></tr>{tr_html}</table></body></html>"
-        return Response(content=html, media_type="text/html")
+        doc_html = f"<html><body><h2>Proof of Performance</h2><table border='1'><tr><th>Played At</th><th>Client</th><th>Spot</th><th>Duration</th></tr>{tr_html}</table></body></html>"
+        return Response(content=doc_html, media_type="text/html")
     return {"records": rows, "total": len(rows)}

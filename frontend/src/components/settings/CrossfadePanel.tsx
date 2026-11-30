@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import { useToast } from '../../lib/ToastContext';
+import { useI18n } from '../../lib/I18nContext';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -213,6 +215,8 @@ interface CrossfadePanelProps {
 }
 
 export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
+  const { toast } = useToast();
+  const { dict, t } = useI18n();
   const [settings, setSettings] = useState<CrossfadeSettings>({
     fade_in_ms: 3000,
     fade_out_ms: 3000,
@@ -287,7 +291,7 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
       setTimeout(() => setSaved(false), 2000);
     } catch (err) {
       console.error('[Crossfade] Failed to save settings:', err);
-      alert('Error saving settings');
+      toast({ type: 'error', message: dict.settingsCrossfade.saveError });
     } finally {
       setSaving(false);
     }
@@ -308,7 +312,7 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
       fetchData();
     } catch (err) {
       console.error('[Crossfade] Failed to save file type:', err);
-      alert('Error saving file type overrides');
+      toast({ type: 'error', message: dict.settingsCrossfade.saveFileTypeError });
     } finally {
       setSaving(false);
     }
@@ -328,37 +332,37 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
     <div className="text-studio-text">
       {/* ─── Global Crossfade Settings ─── */}
       <SectionHeader
-        title="Crossfade Defaults"
-        description="Global crossfade settings applied to all tracks unless overridden by file type"
+        title={dict.settingsCrossfade.title}
+        description={dict.settingsCrossfade.description}
       />
 
       <div className="p-4 space-y-5">
         {/* Fade In */}
         <SliderField
-          label="Fade In"
+          label={dict.settingsCrossfade.fadeIn}
           value={settings.fade_in_ms}
           onChange={(v) => setSettings((s) => ({ ...s, fade_in_ms: v }))}
           min={0}
           max={10000}
           step={100}
-          tooltip="Period at the start of a track when the volume gradually increases from silence to full level"
+          tooltip={dict.settingsCrossfade.fadeInTip}
         />
 
         {/* Mix Point */}
         <SliderField
-          label="Mix Point"
+          label={dict.settingsCrossfade.mixPoint}
           value={settings.mix_point_ms}
           onChange={(v) => setSettings((s) => ({ ...s, mix_point_ms: v }))}
           min={0}
           max={10000}
           step={100}
-          tooltip="The moment before the end of a track when the next track starts playing, overlapping with the current track"
+          tooltip={dict.settingsCrossfade.mixPointTip}
         />
 
         {/* Trigger mix at */}
         <div className="space-y-2">
           <CheckboxField
-            label="Trigger mix at"
+            label={dict.settingsCrossfade.triggerMixAt}
             checked={settings.trigger_mix_at_db > -60}
             onChange={(checked) => {
               setSettings((s) => ({
@@ -366,15 +370,15 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
                 trigger_mix_at_db: checked ? -14.0 : -60.0,
               }));
             }}
-            tooltip="Based on a sound level. The Mix point value controls the minimum overlap duration"
+            tooltip={dict.settingsCrossfade.triggerMixAtTip}
           />
           {settings.trigger_mix_at_db > -60 && (
             <div className="pl-6">
               <DbInputField
-                label="Trigger Level"
+                label={dict.settingsCrossfade.triggerLevel}
                 value={settings.trigger_mix_at_db}
                 onChange={(v) => setSettings((s) => ({ ...s, trigger_mix_at_db: v }))}
-                tooltip="Sound level threshold to trigger the mix (default: -14dB)"
+                tooltip={dict.settingsCrossfade.triggerLevelTip}
               />
             </div>
           )}
@@ -382,21 +386,21 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
 
         {/* Fade Out */}
         <SliderField
-          label="Fade Out"
+          label={dict.settingsCrossfade.fadeOut}
           value={settings.fade_out_ms}
           onChange={(v) => setSettings((s) => ({ ...s, fade_out_ms: v }))}
           min={0}
           max={10000}
           step={100}
-          tooltip="Period at the end of a track when the volume gradually decreases from full level to silence"
+          tooltip={dict.settingsCrossfade.fadeOutTip}
         />
 
         {/* Start fading out on mix */}
         <CheckboxField
-          label="Start fading out on mix"
+          label={dict.settingsCrossfade.startFadeOutOnMix}
           checked={settings.start_fade_out_on_mix}
           onChange={(v) => setSettings((s) => ({ ...s, start_fade_out_on_mix: v }))}
-          tooltip="The fade out will start at the same time as Mix. If enabled, the fade out value defines the fade-out duration"
+          tooltip={dict.settingsCrossfade.startFadeOutOnMixTip}
         />
 
         {/* Save button */}
@@ -408,27 +412,27 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
                      disabled:opacity-40 disabled:cursor-not-allowed
                      transition-colors"
         >
-          {saving ? 'Saving...' : saved ? '✓ Saved!' : 'Save Global Settings'}
+          {saving ? dict.settingsCrossfade.saving : saved ? dict.settingsCrossfade.saved : dict.settingsCrossfade.saveGlobal}
         </button>
       </div>
 
       {/* ─── File Type Overrides ─── */}
       <SectionHeader
-        title="File Type Overrides"
-        description="Define crossfade settings for each file type. Select a file type below to customize."
+        title={dict.settingsCrossfade.overridesTitle}
+        description={dict.settingsCrossfade.overridesDesc}
       />
 
       <div className="p-4 space-y-4">
         {/* File Type Selector */}
         <div>
-          <label className="block text-xs text-studio-text-dim mb-1">File Type</label>
+          <label className="block text-xs text-studio-text-dim mb-1">{dict.settingsCrossfade.fileTypeLabel}</label>
           <select
             value={selectedFileTypeId}
             onChange={(e) => setSelectedFileTypeId(e.target.value)}
             className="w-full px-3 py-2 text-xs rounded bg-studio-surface-2 border border-studio-border
                        text-studio-text focus:outline-none focus:border-studio-accent"
           >
-            <option value="">Select a file type...</option>
+            <option value="">{dict.settingsCrossfade.selectFileType}</option>
             {fileTypes.map((ft) => (
               <option key={ft.id} value={ft.id}>
                 {ft.name}
@@ -437,7 +441,7 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
           </select>
           {fileTypes.length === 0 && (
             <p className="text-[10px] text-studio-text-dim/60 mt-1">
-              No file types defined. Create them in the Music Library settings.
+              {dict.settingsCrossfade.noFileTypesHint}
             </p>
           )}
         </div>
@@ -446,45 +450,44 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
         {selectedFileType && (
           <div className="space-y-4 pl-2 border-l-2 border-studio-accent/30">
             <p className="text-[10px] text-studio-text-dim italic">
-              Override global crossfade for "{selectedFileType.name}" files.
-              Set to -1 to use global default.
+              {t(dict.settingsCrossfade.overrideHint, { name: selectedFileType.name })}
             </p>
 
             <SliderField
-              label="Fade In Override"
+              label={dict.settingsCrossfade.fadeInOverride}
               value={fileTypeOverrides.fade_in_ms ?? -1}
               onChange={(v) => setFileTypeOverrides((s) => ({ ...s, fade_in_ms: v }))}
               min={-1}
               max={10000}
               step={100}
-              tooltip="Override fade in for this file type. -1 = use global default"
+              tooltip={dict.settingsCrossfade.fadeInOverrideTip}
             />
 
             <SliderField
-              label="Fade Out Override"
+              label={dict.settingsCrossfade.fadeOutOverride}
               value={fileTypeOverrides.fade_out_ms ?? -1}
               onChange={(v) => setFileTypeOverrides((s) => ({ ...s, fade_out_ms: v }))}
               min={-1}
               max={10000}
               step={100}
-              tooltip="Override fade out for this file type. -1 = use global default"
+              tooltip={dict.settingsCrossfade.fadeOutOverrideTip}
             />
 
             <SliderField
-              label="Mix Point Override"
+              label={dict.settingsCrossfade.mixPointOverride}
               value={fileTypeOverrides.mix_point_ms ?? -1}
               onChange={(v) => setFileTypeOverrides((s) => ({ ...s, mix_point_ms: v }))}
               min={-1}
               max={10000}
               step={100}
-              tooltip="Override mix point for this file type. -1 = use global default"
+              tooltip={dict.settingsCrossfade.mixPointOverrideTip}
             />
 
             <CheckboxField
-              label="Override previous track mix"
+              label={dict.settingsCrossfade.overridePrevMix}
               checked={fileTypeOverrides.override_previous_mix ?? false}
               onChange={(v) => setFileTypeOverrides((s) => ({ ...s, override_previous_mix: v }))}
-              tooltip="Overrides the previous track's mix point to control how many tracks overlap. Useful for commercials and jingles to avoid long overlap with the preceding music track"
+              tooltip={dict.settingsCrossfade.overridePrevMixTip}
             />
 
             <button
@@ -495,7 +498,7 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
                          hover:bg-studio-accent/30 disabled:opacity-40 disabled:cursor-not-allowed
                          transition-colors"
             >
-              {saving ? 'Saving...' : `Save "${selectedFileType.name}" Overrides`}
+              {saving ? dict.settingsCrossfade.saving : t(dict.settingsCrossfade.saveOverrides, { name: selectedFileType.name })}
             </button>
           </div>
         )}
@@ -503,18 +506,17 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
 
       {/* ─── Info Section ─── */}
       <SectionHeader
-        title="About Crossfading"
-        description="Crossfading allows you to define the mix (overlap) point, and fade in/out parameters for music and other files."
+        title={dict.settingsCrossfade.aboutTitle}
+        description={dict.settingsCrossfade.aboutDesc}
       />
 
       <div className="px-4 py-3 space-y-2">
         <p className="text-[10px] text-studio-text-dim/70 leading-relaxed">
-          <strong className="text-studio-text-dim">Important!</strong> For Containers, custom fading settings for file types are not applied.
+          <strong className="text-studio-text-dim">{dict.settingsCrossfade.aboutImportantLabel}</strong> {dict.settingsCrossfade.aboutImportantBody}
         </p>
         <p className="text-[10px] text-studio-text-dim/70 leading-relaxed">
-          The <strong className="text-studio-text-dim">Trigger mix at</strong> setting is based on a sound level (default setting is -14dB).
-          The <strong className="text-studio-text-dim">Mix point</strong> option must be turned on, too.
-          If the Trigger mix at option is turned on, the Mix point value (2.5 seconds by default) controls the minimum overlap duration.
+          {dict.settingsCrossfade.aboutDetailBefore} <strong className="text-studio-text-dim">{dict.settingsCrossfade.aboutDetailTrigger}</strong> {dict.settingsCrossfade.aboutDetailMid}{' '}
+          <strong className="text-studio-text-dim">{dict.settingsCrossfade.aboutDetailMixPoint}</strong> {dict.settingsCrossfade.aboutDetailAfter}
         </p>
       </div>
     </div>

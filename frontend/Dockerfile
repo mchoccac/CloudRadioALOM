@@ -33,5 +33,9 @@ RUN if [ "$NODE_ENV" = "production" ]; then \
       npm run build; \
     fi
 
+# Run as non-root user (node, uid 1000)
+RUN chown -R node:node /app
+USER node
+
 # Use JSON-format CMD for proper signal handling
 CMD ["/app/entrypoint.sh"]

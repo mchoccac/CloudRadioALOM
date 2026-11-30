@@ -2,6 +2,7 @@
 
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useAuth } from '../lib/AuthContext';
+import { useI18n } from '../lib/I18nContext';
 
 import type { WsMessage } from '../lib/types';
 
@@ -25,12 +26,15 @@ interface Props {
  */
 export function MicrophoneButton({ send }: Props) {
   const { hasPermission, authenticated } = useAuth();
+  const { dict } = useI18n();
   const [active, setActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const micWsRef = useRef<WebSocket | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
+  const processorUrlRef = useRef<string | null>(null);
   
   const [pushToTalk, setPushToTalk] = useState(false);
 
@@ -41,7 +45,8 @@ export function MicrophoneButton({ send }: Props) {
   useEffect(() => {
     const fetchSettings = async () => {
       try {
-        const res = await fetch('http://localhost:8000/api/settings/mic');
+        const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+        const res = await fetch(`${apiBase}/api/settings/mic`);
         if (res.ok) {
           const data = await res.json();
           setPushToTalk(data.push_to_talk);
@@ -61,7 +66,15 @@ export function MicrophoneButton({ send }: Props) {
   }, []);
 
   const stopMicCapture = useCallback(() => {
-    // Stop audio processor
+    // Stop audio worklet / processor
+    if (workletNodeRef.current) {
+      workletNodeRef.current.disconnect();
+      workletNodeRef.current = null;
+    }
+    if (processorUrlRef.current) {
+      URL.revokeObjectURL(processorUrlRef.current);
+      processorUrlRef.current = null;
+    }
     if (processorRef.current) {
       processorRef.current.disconnect();
       processorRef.current = null;
@@ -118,43 +131,83 @@ export function MicrophoneButton({ send }: Props) {
       });
       mediaStreamRef.current = stream;
 
-      // Create audio context for processing
+      // Activate mic on server before streaming PCM so initial words are not dropped
+      send({ action: 'mic_on' });
+
+      // Create low-latency audio context for capture
       const audioContext = new AudioContext({
         sampleRate: 44100,
+        latencyHint: 'interactive',
       });
       audioContextRef.current = audioContext;
 
       // Create source from mic stream
       const source = audioContext.createMediaStreamSource(stream);
 
-      // Create script processor for PCM capture
-      // bufferSize: 4096 samples ~ 93ms at 44100Hz
-      const processor = audioContext.createScriptProcessor(4096, 1, 1);
-      processorRef.current = processor;
-
-      processor.onaudioprocess = (event) => {
-        const inputData = event.inputBuffer.getChannelData(0);
-        // Convert Float32 to Int16 PCM
+      const sendFloatChunk = (inputData: Float32Array) => {
         const pcmData = new Int16Array(inputData.length);
         for (let i = 0; i < inputData.length; i++) {
-          // Clamp to [-1, 1] and convert to Int16
           const sample = Math.max(-1, Math.min(1, inputData[i]));
           pcmData[i] = sample < 0 ? sample * 0x8000 : sample * 0x7FFF;
         }
-
-        // Send PCM data via WebSocket if connected
         if (micWsRef.current?.readyState === WebSocket.OPEN) {
           micWsRef.current.send(pcmData.buffer);
         }
       };
 
-      // Connect: source -> processor -> audioContext.destination (no local playback)
-      source.connect(processor);
-      processor.connect(audioContext.destination);
+      // Prefer AudioWorklet (512 samples ~ 11.6ms) with ScriptProcessor(1024) fallback
+      try {
+        const workletCode = `
+          class MicCaptureProcessor extends AudioWorkletProcessor {
+            constructor() {
+              super();
+              this._buf = new Float32Array(512);
+              this._offset = 0;
+            }
+            process(inputs) {
+              const input = inputs[0]?.[0];
+              if (!input) return true;
+              let idx = 0;
+              while (idx < input.length) {
+                const space = 512 - this._offset;
+                const copy = Math.min(space, input.length - idx);
+                this._buf.set(input.subarray(idx, idx + copy), this._offset);
+                this._offset += copy;
+                idx += copy;
+                if (this._offset >= 512) {
+                  this.port.postMessage(this._buf.slice(0));
+                  this._offset = 0;
+                }
+              }
+              return true;
+            }
+          }
+          registerProcessor('mic-capture-processor', MicCaptureProcessor);
+        `;
+        const blobUrl = URL.createObjectURL(new Blob([workletCode], { type: 'application/javascript' }));
+        processorUrlRef.current = blobUrl;
+        await audioContext.audioWorklet.addModule(blobUrl);
+        const workletNode = new AudioWorkletNode(audioContext, 'mic-capture-processor');
+        workletNode.port.onmessage = (e) => {
+          if (e.data instanceof Float32Array) {
+            sendFloatChunk(e.data);
+          }
+        };
+        source.connect(workletNode);
+        workletNode.connect(audioContext.destination);
+        workletNodeRef.current = workletNode;
+      } catch {
+        const processor = audioContext.createScriptProcessor(1024, 1, 1);
+        processorRef.current = processor;
+        processor.onaudioprocess = (event) => {
+          sendFloatChunk(event.inputBuffer.getChannelData(0));
+        };
+        source.connect(processor);
+        processor.connect(audioContext.destination);
+      }
 
       setActive(true);
       setError(null);
-      send({ action: 'mic_on' });
 
     } catch (err) {
       console.error('Failed to start mic capture:', err);
@@ -199,7 +252,7 @@ export function MicrophoneButton({ send }: Props) {
               : 'bg-studio-surface-2 text-studio-text-dim border border-studio-border hover:bg-studio-surface-3 hover:text-studio-text'
           }
         `}
-        title={active ? 'Click to deactivate MIC' : 'Click to activate MIC'}
+        title={active ? dict.nowPlaying.micDeactivateTitle : dict.nowPlaying.micActivateTitle}
       >
         {/* Mic icon */}
         <svg
@@ -218,7 +271,7 @@ export function MicrophoneButton({ send }: Props) {
           <line x1="8" y1="23" x2="16" y2="23" />
         </svg>
 
-        <span>{active ? 'ON AIR' : 'MIC'}</span>
+        <span>{active ? dict.nowPlaying.micOnAir : dict.nowPlaying.mic}</span>
 
         {/* Toggle slider indicator */}
         <span

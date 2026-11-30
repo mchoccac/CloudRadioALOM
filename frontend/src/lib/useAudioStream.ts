@@ -43,13 +43,23 @@ function createProcessorBlob(): string {
       constructor() {
         super();
         this._buffer = [];
+        this._totalSamples = 0;
+        this._maxSamples = 12288; // 6 stereo chunks (1024 frames * 2 ch) ~ 139ms
+        this._trimTargetSamples = 6144; // ~70ms target after trim
         // IMPORTANT: 'this.port' is the built-in MessagePort (NOT this._port)
         this.port.onmessage = (event) => {
           const data = event.data;
           if (data instanceof Float32Array) {
             this._buffer.push(data);
+            this._totalSamples += data.length;
+            while (this._totalSamples > this._maxSamples && this._buffer.length > 1) {
+              const dropped = this._buffer.shift();
+              this._totalSamples -= dropped.length;
+              if (this._totalSamples <= this._trimTargetSamples) break;
+            }
           } else if (data === 'clear') {
             this._buffer = [];
+            this._totalSamples = 0;
           }
         };
       }
@@ -76,8 +86,10 @@ function createProcessorBlob(): string {
             const used = frameCount * SERVER_CHANNELS;
             if (used >= source.length) {
               this._buffer.shift();
+              this._totalSamples -= source.length;
             } else {
               this._buffer[0] = source.slice(used);
+              this._totalSamples -= used;
             }
           } else {
             for (let ch = 0; ch < outputChannelCount; ch++) {
@@ -141,7 +153,7 @@ export function useAudioStream(): UseAudioStreamReturn {
       gainNodeRef.current = gainNode;
 
       // Create ScriptProcessorNode (deprecated but universal)
-      const bufferSize = 4096;
+      const bufferSize = 1024;
       const scriptNode = audioCtx.createScriptProcessor(bufferSize, 0, 2);
       scriptNode.onaudioprocess = (event) => {
         const output = event.outputBuffer;
@@ -186,6 +198,7 @@ export function useAudioStream(): UseAudioStreamReturn {
     try {
       const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)({
         sampleRate: 44100,
+        latencyHint: 'interactive',
       });
       audioContextRef.current = audioCtx;
 
@@ -220,9 +233,11 @@ export function useAudioStream(): UseAudioStreamReturn {
 
   const connect = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) return;
+    const token = typeof window !== 'undefined' ? localStorage.getItem('alom_access_token') : null;
+    if (!token) return;
 
     try {
-      const ws = new WebSocket(AUDIO_WS_URL);
+      const ws = new WebSocket(`${AUDIO_WS_URL}?token=${encodeURIComponent(token)}`);
       ws.binaryType = 'arraybuffer';
 
       ws.onopen = () => {
@@ -258,11 +273,15 @@ export function useAudioStream(): UseAudioStreamReturn {
           }
         } else if (event.data instanceof ArrayBuffer) {
           // Binary PCM data - auto-resume AudioContext if suspended
-          if (audioContextRef.current?.state === 'suspended') {
-            audioContextRef.current.resume().catch(err => {
+          const ctx = audioContextRef.current;
+          if (!ctx) return;
+          if (ctx.state === 'suspended') {
+            ctx.resume().catch(err => {
               console.warn('[Audio] Could not auto-resume AudioContext:', err);
             });
+            return; // Do not accumulate buffered chunks while AudioContext is suspended
           }
+          if (ctx.state !== 'running') return;
 
           const pcmData = new Int16Array(event.data);
           const floatData = new Float32Array(pcmData.length);
@@ -273,8 +292,11 @@ export function useAudioStream(): UseAudioStreamReturn {
           }
 
           if (usingFallbackRef.current) {
-            // ScriptProcessorNode fallback: push to shared buffer
+            // ScriptProcessorNode fallback: push to shared buffer (bounded to ~139ms)
             audioBufferRef.current.push(floatData);
+            if (audioBufferRef.current.length > 6) {
+              audioBufferRef.current.splice(0, audioBufferRef.current.length - 3);
+            }
           } else if (workletNodeRef.current) {
             // AudioWorklet: send via message port
             workletNodeRef.current.port.postMessage(floatData);
@@ -309,8 +331,18 @@ export function useAudioStream(): UseAudioStreamReturn {
     mountedRef.current = true;
     connect();
 
+    const handleAuthChanged = () => {
+      if (wsRef.current) {
+        wsRef.current.close();
+      } else {
+        connect();
+      }
+    };
+    window.addEventListener('alom-auth-changed', handleAuthChanged);
+
     return () => {
       mountedRef.current = false;
+      window.removeEventListener('alom-auth-changed', handleAuthChanged);
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
       }

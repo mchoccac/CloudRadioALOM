@@ -15,11 +15,16 @@ test.describe('Playback Transport & Queue Controls', () => {
     await expect(nextBtn).toBeVisible();
     await expect(playOrPauseBtn).toBeVisible();
 
-    // Verify backend status API responds 200
+    // Verify backend health & status APIs respond 200
+    const healthRes = await request.get(`${E2E_CONFIG.apiUrl}/api/health`);
+    expect(healthRes.status()).toBe(200);
+    const healthJson = await healthRes.json();
+    expect(healthJson).toHaveProperty('status', 'ok');
+
     const statusRes = await request.get(`${E2E_CONFIG.apiUrl}/api/status`);
     expect(statusRes.status()).toBe(200);
     const statusJson = await statusRes.json();
-    expect(statusJson).toHaveProperty('status', 'ok');
+    expect(statusJson).toHaveProperty('state');
   });
 
   test('should clear queue via UI and reflect empty state', async ({ page, request }) => {

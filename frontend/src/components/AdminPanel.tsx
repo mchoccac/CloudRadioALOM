@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../lib/AuthContext';
+import { useToast } from '../lib/ToastContext';
+import { useI18n } from '../lib/I18nContext';
 import { Drawer } from './ui/Drawer';
 
 // ─── Types ─────────────────────────────────────────────────────────────
@@ -97,6 +99,8 @@ interface AdminPanelProps {
 // ─── Component ─────────────────────────────────────────────────────────
 
 export function AdminPanel({ open, onClose }: AdminPanelProps) {
+  const { toast } = useToast();
+  const { dict, t } = useI18n();
   const { accessToken, hasPermission } = useAuth();
   const [tab, setTab] = useState<'general' | 'users'>('general');
 
@@ -263,10 +267,10 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
   const handleDeleteUser = async (user: User) => {
     if (!accessToken) return;
     if (user.id === 1) {
-      alert('Cannot delete the Master Admin (ID=1).');
+      toast({ type: 'warning', message: dict.admin.cannotDeleteMaster });
       return;
     }
-    if (!confirm(`Are you sure you want to delete user "${user.username}"?`)) return;
+    if (!confirm(t(dict.admin.deleteConfirm, { username: user.username }))) return;
 
     try {
       const res = await fetch(`${API_BASE}/api/users/${user.id}`, {
@@ -310,7 +314,7 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
 
   return (
     <>
-      <Drawer open={open} onClose={onClose} title="Admin Panel" width={560}>
+      <Drawer open={open} onClose={onClose} title={dict.admin.title} width={560}>
         {/* Tabs */}
         <div className="flex border-b border-studio-border">
           <button
@@ -321,7 +325,7 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
                 : 'text-studio-text-dim hover:text-studio-text'
             }`}
           >
-            General
+            {dict.admin.generalTab}
           </button>
           <button
             onClick={() => setTab('users')}
@@ -331,7 +335,7 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
                 : 'text-studio-text-dim hover:text-studio-text'
             }`}
           >
-            Users
+            {dict.admin.usersTab}
           </button>
         </div>
 
@@ -340,15 +344,15 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
           <div className="p-4 space-y-4">
             <div className="bg-studio-surface-2 rounded-xl p-4 border border-studio-border">
               <div>
-                <h3 className="text-sm font-bold text-studio-text">Authentication Required</h3>
+                <h3 className="text-sm font-bold text-studio-text">{dict.admin.authRequiredTitle}</h3>
                 <p className="text-xs text-studio-text-dim mt-1">
-                  Authentication is always enabled. All users must log in to access the application.
+                  {dict.admin.authRequiredDesc}
                 </p>
               </div>
               <div className="mt-3 text-xs text-studio-text-dim">
-                Status: <span className="text-green-400 font-bold">ON</span>
+                {dict.admin.statusLabel} <span className="text-green-400 font-bold">{dict.admin.statusOn}</span>
                 {' — '}
-                Login required to access the app
+                {dict.admin.loginRequiredNote}
               </div>
             </div>
           </div>
@@ -364,14 +368,14 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
                   onClick={openCreateModal}
                   className="w-full py-2.5 rounded-xl bg-gradient-to-r from-studio-accent to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white text-sm font-bold transition-all shadow-lg"
                 >
-                  + Create User
+                  {dict.admin.createUserBtn}
                 </button>
 
                 {/* Users list */}
                 {usersLoading ? (
-                  <div className="text-center text-studio-text-dim py-8">Loading users...</div>
+                  <div className="text-center text-studio-text-dim py-8">{dict.admin.loadingUsers}</div>
                 ) : users.length === 0 ? (
-                  <div className="text-center text-studio-text-dim py-8">No users found.</div>
+                  <div className="text-center text-studio-text-dim py-8">{dict.admin.noUsers}</div>
                 ) : (
                   <div className="space-y-2">
                     {users.map((user) => (
@@ -414,7 +418,7 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
                           <button
                             onClick={() => openEditModal(user)}
                             className="px-2 py-1 text-xs rounded-lg bg-studio-surface hover:bg-studio-border text-studio-text-dim hover:text-studio-text transition-colors"
-                            title="Edit user"
+                            title={dict.admin.edit}
                           >
                             Edit
                           </button>
@@ -425,7 +429,7 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
                               setShowResetPw(true);
                             }}
                             className="px-2 py-1 text-xs rounded-lg bg-studio-surface hover:bg-studio-border text-studio-text-dim hover:text-yellow-400 transition-colors"
-                            title="Reset password"
+                            title={dict.admin.resetPasswordBtn}
                           >
                             PW
                           </button>
@@ -458,7 +462,7 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
           <div className="bg-studio-surface border border-studio-border rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
             <div className="px-5 py-4 border-b border-studio-border flex items-center justify-between">
               <h3 className="text-sm font-bold text-studio-text">
-                {editingUser ? `Edit User: ${editingUser.username}` : 'Create User'}
+                {editingUser ? t(dict.admin.editUserTitle, { username: editingUser.username }) : dict.admin.createUserTitle}
               </h3>
               <button
                 onClick={() => setShowUserModal(false)}
@@ -473,33 +477,33 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
             <div className="p-5 space-y-4">
               {/* Username */}
               <div>
-                <label className="block text-xs text-studio-text-dim mb-1">Username</label>
+                <label className="block text-xs text-studio-text-dim mb-1">{dict.auth.username}</label>
                 <input
                   type="text"
                   value={formData.username}
                   onChange={(e) => setFormData({ ...formData, username: e.target.value })}
                   className="w-full px-3 py-2 rounded-lg bg-studio-surface-2 border border-studio-border text-studio-text text-sm focus:outline-none focus:ring-2 focus:ring-studio-accent"
-                  placeholder="Username"
+                  placeholder={dict.auth.username}
                 />
               </div>
 
               {/* Password */}
               <div>
                 <label className="block text-xs text-studio-text-dim mb-1">
-                  Password {editingUser && '(leave empty to keep current)'}
+                  {dict.auth.password} {editingUser && dict.admin.passwordKeepHint}
                 </label>
                 <input
                   type="password"
                   value={formData.password}
                   onChange={(e) => setFormData({ ...formData, password: e.target.value })}
                   className="w-full px-3 py-2 rounded-lg bg-studio-surface-2 border border-studio-border text-studio-text text-sm focus:outline-none focus:ring-2 focus:ring-studio-accent"
-                  placeholder={editingUser ? 'New password (optional)' : 'Password'}
+                  placeholder={editingUser ? dict.admin.newPasswordOptional : dict.auth.password}
                 />
               </div>
 
               {/* PIN */}
               <div>
-                <label className="block text-xs text-studio-text-dim mb-1">PIN (for quick unlock)</label>
+                <label className="block text-xs text-studio-text-dim mb-1">{dict.admin.pinLabel}</label>
                 <input
                   type="text"
                   value={formData.pin}
@@ -508,30 +512,114 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
                     setFormData({ ...formData, pin: val });
                   }}
                   className="w-full px-3 py-2 rounded-lg bg-studio-surface-2 border border-studio-border text-studio-text text-sm focus:outline-none focus:ring-2 focus:ring-studio-accent"
-                  placeholder="4-digit PIN code"
+                  placeholder={dict.admin.pinPlaceholder}
                   maxLength={4}
                 />
+              </div>
+
+              {/* Role Presets */}
+              <div>
+                <h4 className="text-xs font-bold text-studio-text mb-2">{dict.admin.rolePresetsTitle}</h4>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    {
+                      id: 'admin',
+                      label: dict.admin.presetAdmin,
+                      apply: {
+                        is_admin: true, full_access: true,
+                        manage_users: true, edit_settings: true, edit_dsp: true,
+                        manage_library: true, manage_playlists: true, manage_cartwall: true,
+                        manage_scheduler: true, playback_control: true, edit_queue: true,
+                        use_mic: true, run_now_scheduler: true,
+                      },
+                    },
+                    {
+                      id: 'manager',
+                      label: dict.admin.presetManager,
+                      apply: {
+                        is_admin: false, full_access: false,
+                        manage_users: false, edit_settings: true, edit_dsp: true,
+                        manage_library: true, manage_playlists: true, manage_cartwall: true,
+                        manage_scheduler: true, playback_control: true, edit_queue: true,
+                        use_mic: true, run_now_scheduler: true,
+                      },
+                    },
+                    {
+                      id: 'dj',
+                      label: dict.admin.presetDj,
+                      apply: {
+                        is_admin: false, full_access: false,
+                        manage_users: false, edit_settings: false, edit_dsp: false,
+                        manage_library: false, manage_playlists: false, manage_cartwall: false,
+                        manage_scheduler: false, playback_control: true, edit_queue: true,
+                        use_mic: true, run_now_scheduler: true,
+                      },
+                    },
+                    {
+                      id: 'music',
+                      label: dict.admin.presetMusicDirector,
+                      apply: {
+                        is_admin: false, full_access: false,
+                        manage_users: false, edit_settings: false, edit_dsp: false,
+                        manage_library: true, manage_playlists: true, manage_cartwall: true,
+                        manage_scheduler: false, playback_control: false, edit_queue: true,
+                        use_mic: false, run_now_scheduler: false,
+                      },
+                    },
+                    {
+                      id: 'traffic',
+                      label: dict.admin.presetTraffic,
+                      apply: {
+                        is_admin: false, full_access: false,
+                        manage_users: false, edit_settings: false, edit_dsp: false,
+                        manage_library: false, manage_playlists: false, manage_cartwall: false,
+                        manage_scheduler: true, playback_control: false, edit_queue: false,
+                        use_mic: false, run_now_scheduler: true,
+                      },
+                    },
+                    {
+                      id: 'viewer',
+                      label: dict.admin.presetViewer,
+                      apply: {
+                        is_admin: false, full_access: false,
+                        manage_users: false, edit_settings: false, edit_dsp: false,
+                        manage_library: false, manage_playlists: false, manage_cartwall: false,
+                        manage_scheduler: false, playback_control: false, edit_queue: false,
+                        use_mic: false, run_now_scheduler: false,
+                      },
+                    },
+                  ].map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setFormData((prev) => ({ ...prev, ...preset.apply }))}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-lg bg-studio-surface-2 border border-studio-border text-studio-text-dim hover:text-studio-text hover:border-studio-accent/50 transition-colors"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {/* Toggle flags */}
               <div className="grid grid-cols-2 gap-3">
                 <ToggleField
-                  label="Admin"
+                  label={dict.admin.adminFlag}
                   value={formData.is_admin}
                   onChange={(v) => setFormData({ ...formData, is_admin: v })}
                 />
                 <ToggleField
-                  label="Full Access"
+                  label={dict.admin.fullAccessFlag}
                   value={formData.full_access}
                   onChange={(v) => setFormData({ ...formData, full_access: v })}
                 />
                 <ToggleField
-                  label="Default User"
+                  label={dict.admin.defaultUserFlag}
                   value={formData.is_default}
                   onChange={(v) => setFormData({ ...formData, is_default: v })}
                 />
                 <ToggleField
-                  label="Active"
+                  label={dict.admin.activeFlag}
                   value={formData.is_active}
                   onChange={(v) => setFormData({ ...formData, is_active: v })}
                 />
@@ -539,12 +627,12 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
 
               {/* Granular Permissions */}
               <div>
-                <h4 className="text-xs font-bold text-studio-text mb-2">Granular Permissions</h4>
+                <h4 className="text-xs font-bold text-studio-text mb-2">{dict.admin.granularPermissions}</h4>
                 <div className="grid grid-cols-2 gap-2">
                   {Object.entries(PERMISSION_LABELS).map(([key, label]) => (
                     <ToggleField
                       key={key}
-                      label={label}
+                      label={dict.admin.permissions[key as keyof typeof dict.admin.permissions] || label}
                       value={Boolean(formData[key as keyof UserFormData])}
                       onChange={(v) => setFormData({ ...formData, [key]: v })}
                       disabled={formData.full_access}
@@ -553,7 +641,7 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
                 </div>
                 {formData.full_access && (
                   <p className="text-[10px] text-studio-text-dim mt-1">
-                    Full Access overrides all granular permissions.
+                    {dict.admin.fullAccessOverride}
                   </p>
                 )}
               </div>
@@ -570,14 +658,14 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
                   onClick={() => setShowUserModal(false)}
                   className="flex-1 py-2 rounded-xl bg-studio-surface-2 hover:bg-studio-border text-studio-text-dim text-sm font-bold transition-colors"
                 >
-                  Cancel
+                  {dict.common.cancel}
                 </button>
                 <button
                   onClick={handleSaveUser}
                   disabled={saving || !formData.username || (!editingUser && !formData.password)}
-                  className="flex-1 py-2 rounded-xl bg-gradient-to-r from-studio-accent to-blue-600 hover:from-cyan-400 hover:to-blue-500 disabled:from-gray-700 disabled:to-gray-700 disabled:text-gray-500 text-white text-sm font-bold transition-all"
+                  className="flex-1 py-2 rounded-xl bg-gradient-to-r from-studio-accent to-blue-600 hover:from-cyan-400 hover:to-blue-500 disabled:from-studio-surface-2 disabled:to-studio-surface-2 disabled:text-studio-text-dim text-white text-sm font-bold transition-all"
                 >
-                  {saving ? 'Saving...' : editingUser ? 'Update User' : 'Create User'}
+                  {saving ? dict.admin.saving : editingUser ? dict.admin.updateUser : dict.admin.createUser}
                 </button>
               </div>
             </div>
@@ -591,18 +679,18 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
           <div className="bg-studio-surface border border-studio-border rounded-2xl shadow-2xl w-full max-w-sm">
             <div className="px-5 py-4 border-b border-studio-border">
               <h3 className="text-sm font-bold text-studio-text">
-                Reset Password: {resetPwUser.username}
+                {t(dict.admin.resetPasswordTitle, { username: resetPwUser.username })}
               </h3>
             </div>
             <div className="p-5 space-y-4">
               <div>
-                <label className="block text-xs text-studio-text-dim mb-1">New Password</label>
+                <label className="block text-xs text-studio-text-dim mb-1">{dict.admin.newPasswordLabel}</label>
                 <input
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg bg-studio-surface-2 border border-studio-border text-studio-text text-sm focus:outline-none focus:ring-2 focus:ring-studio-accent"
-                  placeholder="New password"
+                  placeholder={dict.admin.newPasswordPlaceholder}
                   autoFocus
                 />
               </div>
@@ -611,14 +699,14 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
                   onClick={() => setShowResetPw(false)}
                   className="flex-1 py-2 rounded-xl bg-studio-surface-2 hover:bg-studio-border text-studio-text-dim text-sm font-bold transition-colors"
                 >
-                  Cancel
+                  {dict.common.cancel}
                 </button>
                 <button
                   onClick={handleResetPassword}
                   disabled={resetPwSaving || !newPassword}
-                  className="flex-1 py-2 rounded-xl bg-gradient-to-r from-yellow-500 to-orange-600 hover:from-yellow-400 hover:to-orange-500 disabled:from-gray-700 disabled:to-gray-700 disabled:text-gray-500 text-white text-sm font-bold transition-all"
+                  className="flex-1 py-2 rounded-xl bg-gradient-to-r from-yellow-500 to-orange-600 hover:from-yellow-400 hover:to-orange-500 disabled:from-studio-surface-2 disabled:to-studio-surface-2 disabled:text-studio-text-dim text-white text-sm font-bold transition-all"
                 >
-                  {resetPwSaving ? 'Resetting...' : 'Reset Password'}
+                  {resetPwSaving ? dict.admin.resetting : dict.admin.resetPasswordBtn}
                 </button>
               </div>
             </div>
@@ -656,7 +744,7 @@ function ToggleField({
         onClick={() => !disabled && onChange(!value)}
         disabled={disabled}
         className={`relative w-8 h-4 rounded-full transition-colors shrink-0 cursor-pointer ${
-          value ? 'bg-studio-accent' : 'bg-gray-600'
+          value ? 'bg-studio-accent' : 'bg-studio-border'
         }`}
       >
         <span

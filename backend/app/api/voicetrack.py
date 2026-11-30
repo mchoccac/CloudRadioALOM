@@ -142,6 +142,110 @@ async def list_voice_tracks(
     result = await db.execute(select(VoiceTrackDB).order_by(VoiceTrackDB.created_at.desc()))
     return result.scalars().all()
 
+async def purge_voice_track(vt_id: str, db: AsyncSession) -> bool:
+    """
+    Completely remove a Voice Track across all layers:
+    1. RadioEngine._queue (in-memory)
+    2. Redis radio_queue
+    3. PostgreSQL playlist_tracks & queue_items
+    4. Disk .wav file & VoiceTrackDB row
+    5. Persist current queue and auto-overwrite active Saved Playlist if any
+    """
+    import json
+    from sqlalchemy import update
+    from app.engine.radio_engine import get_engine
+    from app.models.models import PlaylistTrackDB, QueueItemDB
+    from app.redis_client import get_redis
+    from app.services.queue_persistence import save_queue_to_db
+
+    vt = await db.get(VoiceTrackDB, vt_id)
+
+    # 1. Clear from RadioEngine in-memory queue
+    engine = get_engine()
+    lock = getattr(engine, "_lock", None)
+    if lock is not None:
+        with lock:
+            for t in getattr(engine, "_queue", []):
+                if getattr(t, "voice_track_id", None) == vt_id:
+                    t.voice_track_id = None
+                    t.vt_filename = None
+                    t.vt_intro_overlap = 0.0
+                    t.vt_outro_overlap = 0.0
+            if hasattr(engine, "_broadcast_status"):
+                engine._broadcast_status()
+            if hasattr(engine, "save_local_queue"):
+                engine.save_local_queue()
+
+    # 2. Clear from Redis queue
+    redis = get_redis()
+    if redis:
+        raw_items = await redis.lrange("radio_queue", 0, -1)
+        if raw_items:
+            updated_items = []
+            changed = False
+            for raw in raw_items:
+                data = json.loads(raw)
+                if data.get("voice_track_id") == vt_id:
+                    data["voice_track_id"] = None
+                    data["vt_filename"] = None
+                    data["vt_intro_overlap"] = 0.0
+                    data["vt_outro_overlap"] = 0.0
+                    if isinstance(data.get("segue"), dict) and data["segue"].get("vt_id") == vt_id:
+                        data["segue"]["vt_id"] = None
+                    changed = True
+                updated_items.append(json.dumps(data))
+            if changed:
+                async with redis.pipeline(transaction=True) as pipe:
+                    pipe.delete("radio_queue")
+                    if updated_items:
+                        pipe.rpush("radio_queue", *updated_items)
+                    await pipe.execute()
+
+    # 3. Clear references in PostgreSQL playlist_tracks & queue_items
+    await db.execute(
+        update(PlaylistTrackDB)
+        .where(PlaylistTrackDB.voice_track_id == vt_id)
+        .values(voice_track_id=None, vt_filename=None)
+    )
+    await db.execute(
+        update(QueueItemDB)
+        .where(QueueItemDB.voice_track_id == vt_id)
+        .values(voice_track_id=None)
+    )
+
+    # 4. Delete .wav file and VoiceTrackDB row
+    if vt:
+        file_path = VOICETRACK_DIR / vt.filename
+        if file_path.exists():
+            os.remove(file_path)
+        await db.delete(vt)
+
+    # 5. Persist current queue & commit
+    try:
+        await save_queue_to_db(db, engine)
+    except Exception:
+        pass
+    await db.commit()
+
+    # 6. Auto-overwrite active Saved Playlist if one is currently loaded
+    if redis:
+        active_id = await redis.get("active_playlist_id")
+        if isinstance(active_id, (bytes, bytearray)):
+            active_id = active_id.decode()
+        if active_id:
+            try:
+                from app.api.playlists import _get_combined_queue
+                from app.services import playlist_service
+                tracks = await _get_combined_queue()
+                await playlist_service.replace_queue_in_playlist(
+                    db, playlist_id=active_id, tracks=tracks
+                )
+            except Exception:
+                pass
+
+    return vt is not None
+
+
 @router.delete("/{vt_id}")
 async def delete_voice_track(
     vt_id: str,
@@ -155,12 +259,7 @@ async def delete_voice_track(
     if not vt:
         raise HTTPException(status_code=404, detail="Voice track not found")
 
-    file_path = VOICETRACK_DIR / vt.filename
-    if file_path.exists():
-        os.remove(file_path)
-
-    await db.delete(vt)
-    await db.commit()
+    await purge_voice_track(vt_id, db)
     return {"message": "Voice track deleted"}
 
 
@@ -209,3 +308,52 @@ async def update_voice_track(
     await db.commit()
     await db.refresh(vt)
     return vt
+
+
+from pydantic import BaseModel, Field
+
+
+class SegueConfigRequest(BaseModel):
+    queue_index: int = Field(ge=0)
+    vt_id: Optional[str] = None
+    offset_ms: int = Field(default=0, ge=-10000, le=10000)
+    duck_level: float = Field(default=0.2, ge=0.0, le=1.0)
+    fade_in_ms: int = Field(default=300, ge=0, le=5000)
+    fade_out_ms: int = Field(default=300, ge=0, le=5000)
+
+
+@router.get("/segue/{queue_index}")
+async def get_segue_config(
+    queue_index: int,
+    current_user: User = Depends(get_current_user),
+):
+    """Get 3-track segue timeline metadata and saved mix parameters."""
+    from app.services.redis_queue import get_queue_segue
+    data = await get_queue_segue(queue_index)
+    if not data:
+        raise HTTPException(status_code=404, detail="Queue item not found")
+    return data
+
+
+@router.post("/segue")
+async def save_segue_config(
+    payload: SegueConfigRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Persist visual Segue Editor offsets and ducking envelope into Redis queue."""
+    if not current_user.use_mic and not current_user.full_access:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    from app.services.redis_queue import update_queue_segue
+    updated = await update_queue_segue(
+        payload.queue_index,
+        {
+            "vt_id": payload.vt_id,
+            "offset_ms": payload.offset_ms,
+            "duck_level": payload.duck_level,
+            "fade_in_ms": payload.fade_in_ms,
+            "fade_out_ms": payload.fade_out_ms,
+        },
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Queue item not found")
+    return {"status": "ok", "queue_index": payload.queue_index, "segue": updated["segue"]}

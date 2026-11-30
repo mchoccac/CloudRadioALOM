@@ -39,7 +39,7 @@ class FormatClockCreate(BaseModel):
     enabled: bool = True
 
 
-@router.get("/status", response_model=Dict[str, Any])
+@router.get("/status", response_model=Dict[str, Any], dependencies=[Depends(get_current_user)])
 async def get_auto_dj_status():
     """Get the current status and settings of the Auto-DJ."""
     redis = get_redis()
