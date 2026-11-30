@@ -47,9 +47,12 @@ export function useRadioWebSocket(): UseRadioWebSocketReturn {
     if (wsRef.current?.readyState === WebSocket.OPEN) return;
 
     try {
-      // Get JWT token from localStorage if available
+      // Get JWT token & active station from localStorage if available
       const token = localStorage.getItem('alom_access_token');
-      const wsUrl = token ? `${WS_URL_BASE}?token=${token}` : WS_URL_BASE;
+      const stationId = localStorage.getItem('alom_station_id') || '1';
+      const wsUrl = token
+        ? `${WS_URL_BASE}?token=${token}&station_id=${stationId}`
+        : `${WS_URL_BASE}?station_id=${stationId}`;
       const ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {
@@ -112,6 +115,7 @@ export function useRadioWebSocket(): UseRadioWebSocketReturn {
       }
     };
     window.addEventListener('alom-auth-changed', handleAuthChanged);
+    window.addEventListener('alom-station-changed', handleAuthChanged);
 
     const heartbeat = setInterval(() => {
       if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -122,6 +126,7 @@ export function useRadioWebSocket(): UseRadioWebSocketReturn {
     return () => {
       mountedRef.current = false;
       window.removeEventListener('alom-auth-changed', handleAuthChanged);
+      window.removeEventListener('alom-station-changed', handleAuthChanged);
       clearInterval(heartbeat);
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);

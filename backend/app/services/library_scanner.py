@@ -405,6 +405,7 @@ class LibraryScanner:
         tags: Optional[List[str]] = None,
         page: int = 1,
         page_size: int = 50,
+        station_id: int = 1,
     ) -> Tuple[List[MusicTrack], int]:
         """
         Search tracks by various criteria (like ALOM Search).
@@ -415,7 +416,7 @@ class LibraryScanner:
         # preventing MissingGreenlet errors when Pydantic serializes
         stmt = select(MusicTrack).options(selectinload(MusicTrack.tags))
 
-        conditions = []
+        conditions = [MusicTrack.station_id == station_id]
         if query:
             # Normalize query to remove accents and convert to lowercase
             normalized_query = unicodedata.normalize('NFD', query)

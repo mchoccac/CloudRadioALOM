@@ -238,7 +238,8 @@ export function useAudioStream(): UseAudioStreamReturn {
     if (!token) return;
 
     try {
-      const ws = new WebSocket(`${AUDIO_WS_URL}?token=${encodeURIComponent(token)}`);
+      const stationId = typeof window !== 'undefined' ? (localStorage.getItem('alom_station_id') || '1') : '1';
+      const ws = new WebSocket(`${AUDIO_WS_URL}?token=${encodeURIComponent(token)}&station_id=${stationId}`);
       ws.binaryType = 'arraybuffer';
 
       ws.onopen = () => {
@@ -340,10 +341,12 @@ export function useAudioStream(): UseAudioStreamReturn {
       }
     };
     window.addEventListener('alom-auth-changed', handleAuthChanged);
+    window.addEventListener('alom-station-changed', handleAuthChanged);
 
     return () => {
       mountedRef.current = false;
       window.removeEventListener('alom-auth-changed', handleAuthChanged);
+      window.removeEventListener('alom-station-changed', handleAuthChanged);
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
       }

@@ -1,7 +1,10 @@
 # docker-compose.yml for Cloud Radio ALOM (Cloud/Native version, v2.0.0)
 # No local audio hardware required - MIC comes from browser via WebSocket (/ws/mic)
 # Audio engine uses PyAV + NumPy + SciPy (3-band LR4 Multiband DSP) -> PCM WebSocket & Icecast
+#
 # Build images first:
+#   mkdir -p archive/ audio/ pgdata/ redis_data/ tts_models/
+#   chmod -R 775 archive/ audio/ pgdata/ redis_data/ tts_models/
 #   docker build -t cloud-radio-alom-backend:v1.0.0 ./backend
 #   docker build -t cloud-radio-alom-frontend:v1.0.0 -f frontend/Dockerfile ./frontend
 # Run app: docker compose up -d
@@ -70,6 +73,7 @@ services:
     container_name: cloud-radio-alom-backend
     ports:
       - "${STREAM_PORT:-8000}:8000"
+      - "40000-40020:40000-40020/udp"
     volumes:
       - ./audio:/audio
       - ./archive:/archive
@@ -95,6 +99,13 @@ services:
       - REDIS_HOST=${REDIS_HOST}
       - REDIS_PORT=${REDIS_PORT}
       - JWT_SECRET=${JWT_SECRET:-cloud-radio-alom-change-me-in-production}
+      - WEBRTC_ENABLED=${WEBRTC_ENABLED:-true}
+      - WEBRTC_STUN_URL=${WEBRTC_STUN_URL:-stun:stun.l.google.com:19302}
+      - WEBRTC_TURN_URL=${WEBRTC_TURN_URL:-}
+      - WEBRTC_TURN_USER=${WEBRTC_TURN_USER:-}
+      - WEBRTC_TURN_PASS=${WEBRTC_TURN_PASS:-}
+      - WEBRTC_PUBLIC_IP=${WEBRTC_PUBLIC_IP:-}
+      - WEBRTC_UDP_PORT_RANGE=${WEBRTC_UDP_PORT_RANGE:-40000-40020}
     restart: unless-stopped
     healthcheck:
       test: [ "CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/status').read()\"" ]
@@ -204,4 +215,22 @@ services:
       - backend
       - frontend
       - icecast
+    restart: unless-stopped
+
+  # Optional TURN/STUN Relay for WebRTC behind strict NAT
+  # Enable with: docker compose --profile turn up -d
+  coturn:
+    profiles: [ "turn" ]
+    image: coturn/coturn:latest
+    container_name: cloud-radio-alom-coturn
+    network_mode: "host"
+    command:
+      - "-n"
+      - "--log-file=stdout"
+      - "--lt-cred-mech"
+      - "--realm=${COTURN_REALM:-radio.local}"
+      - "--user=${COTURN_USER:-alom}:${COTURN_PASS:-change_me_turn_secret}"
+      - "--listening-port=3478"
+      - "--min-port=49152"
+      - "--max-port=49252"
     restart: unless-stopped

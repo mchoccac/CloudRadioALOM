@@ -17,9 +17,9 @@ import {
   RefreshCw,
   FileAudio,
   Circle,
-  Save,
   Settings2,
 } from 'lucide-react';
+import { SettingsSyncBar } from './SettingsSyncBar';
 import {
   fetchArchiveFiles,
   getArchiveDownloadUrl,
@@ -91,18 +91,44 @@ export function StreamArchivePanel({ onClose }: StreamArchivePanelProps) {
     window.open(url, '_blank');
   }, []);
 
-  const handlePresetClick = useCallback((days: number) => {
+  const handlePresetClick = useCallback(async (days: number) => {
     setRetentionDays(days);
     setIsCustom(false);
     setCustomDays('');
+    setSaving(true);
+    setSaveSuccess(false);
+    try {
+      await updateRetentionDays(days);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 1800);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error saving retention policy');
+    } finally {
+      setSaving(false);
+    }
   }, []);
 
+  const customDebounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleCustomChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
     setCustomDays(val);
     const num = parseInt(val, 10);
-    if (!isNaN(num) && num >= 1) {
+    if (!isNaN(num) && num >= 1 && num <= 365) {
       setRetentionDays(num);
+      if (customDebounceRef.current) clearTimeout(customDebounceRef.current);
+      customDebounceRef.current = setTimeout(async () => {
+        setSaving(true);
+        setSaveSuccess(false);
+        try {
+          await updateRetentionDays(num);
+          setSaveSuccess(true);
+          setTimeout(() => setSaveSuccess(false), 1800);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Error saving retention policy');
+        } finally {
+          setSaving(false);
+        }
+      }, 400);
     }
   }, []);
 
@@ -156,22 +182,60 @@ export function StreamArchivePanel({ onClose }: StreamArchivePanelProps) {
     }
   }, [data]);
 
-  const handleSaveEncoding = useCallback(async () => {
+  const handleSelectFormat = useCallback(async (fmt: string) => {
+    setSelectedFormat(fmt);
     setEncodingSaving(true);
     setEncodingSaveSuccess(false);
     setError(null);
     try {
-      await updateArchiveFormat(selectedFormat);
-      await updateArchiveBitrate(selectedBitrate);
+      await updateArchiveFormat(fmt);
       setEncodingSaveSuccess(true);
-      setTimeout(() => setEncodingSaveSuccess(false), 3000);
-      await loadFiles();
+      setTimeout(() => setEncodingSaveSuccess(false), 1800);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error saving encoding settings');
+      setError(err instanceof Error ? err.message : 'Error saving format');
     } finally {
       setEncodingSaving(false);
     }
-  }, [selectedFormat, selectedBitrate, loadFiles]);
+  }, []);
+
+  const handleSelectBitrate = useCallback(async (br: number) => {
+    setSelectedBitrate(br);
+    setEncodingSaving(true);
+    setEncodingSaveSuccess(false);
+    setError(null);
+    try {
+      await updateArchiveBitrate(br);
+      setEncodingSaveSuccess(true);
+      setTimeout(() => setEncodingSaveSuccess(false), 1800);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error saving bitrate');
+    } finally {
+      setEncodingSaving(false);
+    }
+  }, []);
+
+  const handleRestoreDefaults = useCallback(async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await toggleArchive(true);
+      await updateRetentionDays(30);
+      await updateArchiveFormat('mp3');
+      await updateArchiveBitrate(128000);
+      setRetentionDays(30);
+      setIsCustom(false);
+      setCustomDays('');
+      setSelectedFormat('mp3');
+      setSelectedBitrate(128000);
+      await loadFiles();
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 1800);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error restoring defaults');
+    } finally {
+      setSaving(false);
+    }
+  }, [loadFiles]);
 
   // ── Render ──────────────────────────────────────────────────────────
 
@@ -256,7 +320,7 @@ export function StreamArchivePanel({ onClose }: StreamArchivePanelProps) {
               {FORMAT_OPTIONS.map((fmt) => (
                 <button
                   key={fmt}
-                  onClick={() => setSelectedFormat(fmt)}
+                  onClick={() => handleSelectFormat(fmt)}
                   className={`flex-1 py-2 rounded-md text-[11px] font-medium border transition-all uppercase ${
                     selectedFormat === fmt
                       ? 'bg-studio-accent/20 border-studio-accent text-studio-accent'
@@ -270,7 +334,7 @@ export function StreamArchivePanel({ onClose }: StreamArchivePanelProps) {
           </div>
 
           {/* Bitrate selector */}
-          <div className="mb-3">
+          <div className="mb-1">
             <span className="text-[9px] text-studio-text-dim/70 uppercase tracking-wider font-semibold block mb-1.5">
               {dict.settingsArchive.bitrateLabel}
             </span>
@@ -278,7 +342,7 @@ export function StreamArchivePanel({ onClose }: StreamArchivePanelProps) {
               {BITRATE_OPTIONS.map((br) => (
                 <button
                   key={br}
-                  onClick={() => setSelectedBitrate(br)}
+                  onClick={() => handleSelectBitrate(br)}
                   className={`flex-1 py-2 rounded-md text-[11px] font-medium border transition-all ${
                     selectedBitrate === br
                       ? 'bg-studio-accent/20 border-studio-accent text-studio-accent'
@@ -290,27 +354,6 @@ export function StreamArchivePanel({ onClose }: StreamArchivePanelProps) {
               ))}
             </div>
           </div>
-
-          {/* Save button */}
-          <button
-            onClick={handleSaveEncoding}
-            disabled={encodingSaving}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-medium rounded-md
-                       bg-studio-accent/20 border border-studio-accent/30
-                       text-studio-accent hover:bg-studio-accent/30 hover:text-studio-text
-                       disabled:opacity-40 disabled:cursor-not-allowed
-                       transition-colors"
-          >
-            <Save className={`w-3 h-3 ${encodingSaving ? 'animate-pulse' : ''}`} />
-            {encodingSaving ? dict.settingsArchive.saving : dict.settingsArchive.saveChanges}
-          </button>
-
-          {/* Success feedback */}
-          {encodingSaveSuccess && (
-            <span className="ml-3 text-[9px] text-emerald-400 animate-pulse">
-              {dict.settingsArchive.encodingUpdated}
-            </span>
-          )}
         </div>
       </div>
 
@@ -489,27 +532,6 @@ export function StreamArchivePanel({ onClose }: StreamArchivePanelProps) {
                 <span className="text-[10px] text-studio-text-dim/60">{dict.settingsArchive.daysUnit}</span>
               </div>
             )}
-
-            {/* Save button */}
-            <button
-              onClick={handleSaveRetention}
-              disabled={saving}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-medium rounded-md
-                         bg-studio-accent/20 border border-studio-accent/30
-                         text-studio-accent hover:bg-studio-accent/30 hover:text-studio-text
-                         disabled:opacity-40 disabled:cursor-not-allowed
-                         transition-colors"
-            >
-              <Save className={`w-3 h-3 ${saving ? 'animate-pulse' : ''}`} />
-              {saving ? dict.settingsArchive.saving : dict.settingsArchive.saveChanges}
-            </button>
-
-            {/* Success feedback */}
-            {saveSuccess && (
-              <span className="ml-3 text-[9px] text-emerald-400 animate-pulse">
-                {dict.settingsArchive.policyUpdated}
-              </span>
-            )}
           </div>
 
           {/* ─── Retention Info ─── */}
@@ -521,6 +543,12 @@ export function StreamArchivePanel({ onClose }: StreamArchivePanelProps) {
               {dict.settingsArchive.retentionInfoAfter}
             </p>
           </div>
+
+          <SettingsSyncBar
+            saving={saving || encodingSaving}
+            saved={saveSuccess || encodingSaveSuccess}
+            onRestoreDefaults={handleRestoreDefaults}
+          />
         </div>
       )}
     </div>

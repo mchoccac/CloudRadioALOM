@@ -239,12 +239,12 @@ class HLSStreamer:
         }
 
 
-_hls_streamer: Optional[HLSStreamer] = None
+_hls_streamers: dict[int, HLSStreamer] = {}
 
 
-def get_hls_streamer() -> HLSStreamer:
-    """Return the singleton HLSStreamer instance."""
-    global _hls_streamer
-    if _hls_streamer is None:
-        _hls_streamer = HLSStreamer()
-    return _hls_streamer
+def get_hls_streamer(station_id: int = 1) -> HLSStreamer:
+    """Return the HLSStreamer instance for a given station_id."""
+    if station_id not in _hls_streamers:
+        output_dir = f"/tmp/cloud_radio_hls/{station_id}"
+        _hls_streamers[station_id] = HLSStreamer(output_dir=output_dir)
+    return _hls_streamers[station_id]

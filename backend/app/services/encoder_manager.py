@@ -141,11 +141,10 @@ class MultiEncoderManager:
         return out
 
 
-_encoder_manager: Optional[MultiEncoderManager] = None
+_encoder_managers: Dict[int, MultiEncoderManager] = {}
 
 
-def get_encoder_manager() -> MultiEncoderManager:
-    global _encoder_manager
-    if _encoder_manager is None:
-        _encoder_manager = MultiEncoderManager()
-    return _encoder_manager
+def get_encoder_manager(station_id: int = 1) -> MultiEncoderManager:
+    if station_id not in _encoder_managers:
+        _encoder_managers[station_id] = MultiEncoderManager()
+    return _encoder_managers[station_id]

@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useToast } from '../../lib/ToastContext';
 import { useI18n } from '../../lib/I18nContext';
+import { SettingsSyncBar } from './SettingsSyncBar';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -230,6 +231,8 @@ export function SilenceDetectorPanel({ onClose }: SilenceDetectorPanelProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const loadedRef = useRef(false);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Fetch settings and playlists
   const fetchData = useCallback(async () => {
@@ -246,12 +249,12 @@ export function SilenceDetectorPanel({ onClose }: SilenceDetectorPanelProps) {
 
       if (playlistsRes.ok) {
         const data = await playlistsRes.json();
-        // API returns { playlists: [...], total: N }
         setPlaylists(data.playlists || data);
       }
     } catch (err) {
       console.error('[SilenceDetector] Failed to fetch data:', err);
     } finally {
+      loadedRef.current = true;
       setLoading(false);
     }
   }, []);
@@ -260,26 +263,53 @@ export function SilenceDetectorPanel({ onClose }: SilenceDetectorPanelProps) {
     fetchData();
   }, [fetchData]);
 
-  // Save settings
-  const handleSave = async () => {
+  const persistSettings = useCallback(async (next: SilenceDetectorSettings) => {
     setSaving(true);
     setSaved(false);
     try {
       const res = await fetch(`${API_BASE}/api/settings/silence-detector`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settings),
+        body: JSON.stringify(next),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
+      setTimeout(() => setSaved(false), 1800);
     } catch (err) {
       console.error('[SilenceDetector] Failed to save settings:', err);
       toast({ type: 'error', message: 'Error saving settings' });
     } finally {
       setSaving(false);
     }
-  };
+  }, [toast]);
+
+  // Real-time debounced auto-save whenever settings change after initial load
+  useEffect(() => {
+    if (!loadedRef.current) return;
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      persistSettings(settings);
+    }, 350);
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, [settings, persistSettings]);
+
+  const handleRestoreDefaults = useCallback(async () => {
+    const defaults: SilenceDetectorSettings = {
+      enabled: false,
+      length_sec: 120,
+      threshold_db: -70,
+      action: 'play_next_track',
+      aux_playlist_id: '',
+      always_load_aux_if_empty: false,
+      shuffle_aux_before_insert: false,
+      detect_when_paused: false,
+      detect_when_stopped: false,
+    };
+    setSettings(defaults);
+    await persistSettings(defaults);
+  }, [persistSettings]);
 
   if (loading) {
     return (
@@ -416,17 +446,11 @@ export function SilenceDetectorPanel({ onClose }: SilenceDetectorPanelProps) {
           </>
         )}
 
-        {/* Save button */}
-        <button
-          onClick={handleSave}
-          disabled={saving}
-          className="w-full px-4 py-2 text-xs font-medium rounded
-                     bg-studio-accent text-white hover:bg-studio-accent-hover
-                     disabled:opacity-40 disabled:cursor-not-allowed
-                     transition-colors"
-        >
-          {saving ? dict.settingsMic.saving : saved ? dict.settingsMic.saved : dict.settingsMic.saveBtn}
-        </button>
+        <SettingsSyncBar
+          saving={saving}
+          saved={saved}
+          onRestoreDefaults={handleRestoreDefaults}
+        />
       </div>
 
       {/* ─── Info Section ─── */}

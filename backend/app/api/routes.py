@@ -21,10 +21,11 @@ from app.config import settings
 from app.scheduler.scheduler import get_scheduler
 from app.database import get_session
 from app.services.queue_persistence import save_queue_to_db
-from app.services.redis_queue import add_to_queue, remove_from_queue, reorder_queue, get_queue
+from app.services.redis_queue import add_to_queue, remove_from_queue, reorder_queue, get_queue, queue_key
 from app.models.models import SchedulerEventDB
 from app.auth.deps import (
     get_current_user,
+    get_current_station_id,
     require_permission,
     PERM_MANAGE_SCHEDULER,
     PERM_RUN_NOW_SCHEDULER,
@@ -52,57 +53,61 @@ public_router = APIRouter(
 
 
 @public_router.get("/status", response_model=TrackStatus)
-async def get_status():
+async def get_status(station_id: int = Depends(get_current_station_id)):
     """Get current playback status."""
-    engine = get_engine()
+    engine = get_engine(station_id)
     return engine.get_status()
 
 
 @router.post("/play", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
-async def play():
+async def play(station_id: int = Depends(get_current_station_id)):
     """Start or resume playback."""
-    engine = get_engine()
+    engine = get_engine(station_id)
     engine.play()
     return {"status": "ok", "state": engine.get_status().state.value}
 
 
 @router.post("/pause", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
-async def pause():
+async def pause(station_id: int = Depends(get_current_station_id)):
     """Pause playback."""
-    engine = get_engine()
+    engine = get_engine(station_id)
     engine.pause()
     return {"status": "ok", "state": engine.get_status().state.value}
 
 
 @router.post("/stop", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
-async def stop(fade_out_ms: int = 0):
+async def stop(fade_out_ms: int = 0, station_id: int = Depends(get_current_station_id)):
     """Stop playback with optional fade out duration in ms."""
-    engine = get_engine()
+    engine = get_engine(station_id)
     engine.stop(fade_out_ms=fade_out_ms)
     return {"status": "ok", "state": engine.get_status().state.value}
 
 
 @router.post("/next", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
-async def next_track(fade_out_ms: int = 0):
+async def next_track(fade_out_ms: int = 0, station_id: int = Depends(get_current_station_id)):
     """Skip to next track with optional fade out."""
-    engine = get_engine()
+    engine = get_engine(station_id)
     engine.next(fade_out_ms=fade_out_ms)
     return {"status": "ok", "state": engine.get_status().state.value}
 
 
 @router.post("/prev", dependencies=[Depends(require_permission(PERM_PLAYBACK_CONTROL))])
-async def prev_track():
+async def prev_track(station_id: int = Depends(get_current_station_id)):
     """Go back to previous track."""
-    engine = get_engine()
+    engine = get_engine(station_id)
     engine.prev()
     return {"status": "ok", "state": engine.get_status().state.value}
 
 
 @router.post("/add_to_queue", response_model=QueueItem, dependencies=[Depends(require_permission(PERM_EDIT_QUEUE))])
-async def add_to_queue_route(request: AddToQueueRequest, session: AsyncSession = Depends(get_session)):
+async def add_to_queue_route(
+    request: AddToQueueRequest,
+    station_id: int = Depends(get_current_station_id),
+    session: AsyncSession = Depends(get_session),
+):
     """Add a track to the playback queue."""
     try:
-        track = await add_to_queue(filename=request.filename)
+        track = await add_to_queue(filename=request.filename, station_id=station_id)
         return QueueItem(
             id=track["id"],
             artist=track["artist"],
@@ -119,10 +124,10 @@ async def add_to_queue_route(request: AddToQueueRequest, session: AsyncSession =
 
 
 @router.get("/queue", response_model=QueueResponse)
-async def get_queue_route():
+async def get_queue_route(station_id: int = Depends(get_current_station_id)):
     """Get the current playback queue."""
-    engine = get_engine()
-    queue = await get_queue()
+    engine = get_engine(station_id)
+    queue = await get_queue(station_id=station_id)
     status = engine.get_status()
     # Convert redis dict items to QueueItem objects
     queue_items = []
@@ -144,9 +149,13 @@ async def get_queue_route():
 
 
 @router.delete("/queue/{index}", dependencies=[Depends(require_permission(PERM_EDIT_QUEUE))])
-async def remove_from_queue_route(index: int, session: AsyncSession = Depends(get_session)):
+async def remove_from_queue_route(
+    index: int,
+    station_id: int = Depends(get_current_station_id),
+    session: AsyncSession = Depends(get_session),
+):
     """Remove a track from the queue by index. If it's a teaser, also delete the teaser record and file."""
-    engine = get_engine()
+    engine = get_engine(station_id)
     local_len = len(engine._queue)
     
     # 1. Identify the track being removed
@@ -160,7 +169,7 @@ async def remove_from_queue_route(index: int, session: AsyncSession = Depends(ge
         from app.redis_client import get_redis
         redis = get_redis()
         if redis:
-            item_str = await redis.lindex("radio_queue", redis_idx)
+            item_str = await redis.lindex(queue_key(station_id), redis_idx)
             if item_str:
                 import json
                 try:
@@ -173,7 +182,7 @@ async def remove_from_queue_route(index: int, session: AsyncSession = Depends(ge
     if index < local_len:
         success = engine.remove_from_queue(index)
     else:
-        success = await remove_from_queue(index - local_len)
+        success = await remove_from_queue(index - local_len, station_id=station_id)
         
     if not success:
         raise HTTPException(status_code=404, detail="Invalid queue index")
@@ -367,20 +376,24 @@ async def remove_vt_from_queue_route(index: int, session: AsyncSession = Depends
 
 
 @router.post("/queue/reorder", dependencies=[Depends(require_permission(PERM_EDIT_QUEUE))])
-async def reorder_queue_route(request: ReorderQueueRequest, session: AsyncSession = Depends(get_session)):
+async def reorder_queue_route(
+    request: ReorderQueueRequest,
+    station_id: int = Depends(get_current_station_id),
+    session: AsyncSession = Depends(get_session),
+):
     """Reorder the queue (for drag & drop)."""
-    engine = get_engine()
+    engine = get_engine(station_id)
     local_len = len(engine._queue)
     from_idx = request.from_index
     to_idx = request.to_index
     
     if from_idx >= local_len and to_idx >= local_len:
-        success = await reorder_queue(from_idx - local_len, to_idx - local_len)
+        success = await reorder_queue(from_idx - local_len, to_idx - local_len, station_id=station_id)
     elif from_idx < local_len and to_idx < local_len:
         success = engine.reorder_queue(from_idx, to_idx)
     else:
         from app.services.redis_queue import cross_boundary_reorder
-        success = await cross_boundary_reorder(engine, from_idx, to_idx)
+        success = await cross_boundary_reorder(engine, from_idx, to_idx, station_id=station_id)
         
     if not success:
         raise HTTPException(status_code=400, detail="Invalid indices or cross-boundary reorder failed")
@@ -388,17 +401,20 @@ async def reorder_queue_route(request: ReorderQueueRequest, session: AsyncSessio
 
 
 @router.post("/queue/clear", dependencies=[Depends(require_permission(PERM_EDIT_QUEUE))])
-async def clear_queue(session: AsyncSession = Depends(get_session)):
+async def clear_queue(
+    station_id: int = Depends(get_current_station_id),
+    session: AsyncSession = Depends(get_session),
+):
     """Clear the entire queue."""
     # 1. Clear Redis queue
     from app.redis_client import get_redis
     redis = get_redis()
     if redis:
-        await redis.delete("radio_queue")
+        await redis.delete(queue_key(station_id))
         await redis.delete("active_playlist_id")
         
     # 2. Clear engine's future local queue
-    engine = get_engine()
+    engine = get_engine(station_id)
     engine.clear_queue()
     
     # NOTE: We do NOT clear assigned_artist/assigned_title from VoiceTrackDB here.

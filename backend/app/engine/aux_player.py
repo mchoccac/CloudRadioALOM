@@ -110,11 +110,10 @@ class AuxPlayerManager:
             return mixed
 
 
-_aux_manager: Optional[AuxPlayerManager] = None
+_aux_managers: dict[int, AuxPlayerManager] = {}
 
 
-def get_aux_manager() -> AuxPlayerManager:
-    global _aux_manager
-    if _aux_manager is None:
-        _aux_manager = AuxPlayerManager()
-    return _aux_manager
+def get_aux_manager(station_id: int = 1) -> AuxPlayerManager:
+    if station_id not in _aux_managers:
+        _aux_managers[station_id] = AuxPlayerManager()
+    return _aux_managers[station_id]

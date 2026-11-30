@@ -205,7 +205,29 @@ def get_database_url() -> str:
 
 
 async def _run_schema_migrations(conn) -> None:
-    """Idempotently add new columns to existing tables for PostgreSQL and SQLite."""
+    """Idempotently add new columns and multi-station schema to existing tables for PostgreSQL and SQLite."""
+    is_pg = conn.dialect.name == "postgresql"
+
+    # 1. Ensure default station (id=1, slug='default') exists before adding FKs
+    if is_pg:
+        await conn.execute(
+            text(
+                "INSERT INTO stations (id, slug, name, description, genre, logo_url, icecast_mount, hls_enabled, is_active, created_at) "
+                "VALUES (1, 'default', 'Cloud Radio ALOM', 'Default Station', 'Various', '', '/live', FALSE, TRUE, NOW()) "
+                "ON CONFLICT (id) DO NOTHING"
+            )
+        )
+        await conn.execute(
+            text("SELECT setval('stations_id_seq', COALESCE((SELECT MAX(id) FROM stations), 1))")
+        )
+    else:
+        await conn.execute(
+            text(
+                "INSERT OR IGNORE INTO stations (id, slug, name, description, genre, logo_url, icecast_mount, hls_enabled, is_active, created_at) "
+                "VALUES (1, 'default', 'Cloud Radio ALOM', 'Default Station', 'Various', '', '/live', 0, 1, CURRENT_TIMESTAMP)"
+            )
+        )
+
     migrations = [
         ("music_tracks", "cue_in_ms", "INTEGER DEFAULT 0"),
         ("music_tracks", "intro_ms", "INTEGER DEFAULT 0"),
@@ -219,7 +241,30 @@ async def _run_schema_migrations(conn) -> None:
         ("playlists", "rules_json", "TEXT"),
         ("scheduler_events", "sort_order", "INTEGER DEFAULT 0"),
     ]
-    is_pg = conn.dialect.name == "postgresql"
+    station_scoped_tables = [
+        "music_tracks",
+        "format_clocks",
+        "scheduler_events",
+        "cart_wall_configs",
+        "queue_items",
+        "playlists",
+        "playback_logs",
+        "voice_tracks",
+        "teasers",
+        "dsp_config",
+        "time_temp_config",
+        "rss_feeds",
+        "listener_snapshots",
+        "broadcast_encoders",
+        "song_requests",
+        "audit_logs",
+        "ad_campaigns",
+        "ad_schedule_slots",
+        "royalty_logs",
+    ]
+    for tbl in station_scoped_tables:
+        migrations.append((tbl, "station_id", "INTEGER NOT NULL DEFAULT 1"))
+
     for table, col, col_type in migrations:
         if is_pg:
             await conn.execute(
@@ -230,6 +275,61 @@ async def _run_schema_migrations(conn) -> None:
             existing_cols = {row[1] for row in res.fetchall()}
             if col not in existing_cols:
                 await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}"))
+
+    # 2. Migrate app_settings from PK(key) to PK(id) + Unique(station_id, key)
+    if is_pg:
+        col_check = await conn.execute(
+            text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'app_settings' AND column_name = 'id'"
+            )
+        )
+        if col_check.first() is None:
+            await conn.execute(text("ALTER TABLE app_settings DROP CONSTRAINT IF EXISTS app_settings_pkey"))
+            await conn.execute(text("ALTER TABLE app_settings ADD COLUMN id SERIAL PRIMARY KEY"))
+            await conn.execute(text("ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS station_id INTEGER NOT NULL DEFAULT 1"))
+            await conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_app_settings_station_key "
+                    "ON app_settings (station_id, key)"
+                )
+            )
+        await conn.execute(text("ALTER TABLE music_tracks DROP CONSTRAINT IF EXISTS music_tracks_filepath_key"))
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_music_tracks_station_filepath "
+                "ON music_tracks (station_id, filepath)"
+            )
+        )
+    else:
+        res = await conn.execute(text("PRAGMA table_info(app_settings)"))
+        cols = {row[1] for row in res.fetchall()}
+        if "id" not in cols:
+            await conn.execute(
+                text(
+                    "CREATE TABLE app_settings_new ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "station_id INTEGER NOT NULL DEFAULT 1, "
+                    "key VARCHAR(128) NOT NULL, "
+                    "value TEXT DEFAULT '', "
+                    "description VARCHAR(512) DEFAULT '', "
+                    "updated_at DATETIME)"
+                )
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO app_settings_new (station_id, key, value, description, updated_at) "
+                    "SELECT 1, key, value, description, updated_at FROM app_settings"
+                )
+            )
+            await conn.execute(text("DROP TABLE app_settings"))
+            await conn.execute(text("ALTER TABLE app_settings_new RENAME TO app_settings"))
+            await conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_app_settings_station_key "
+                    "ON app_settings (station_id, key)"
+                )
+            )
 
     # Ensure composite index for Auto-DJ separation queries exists on upgraded DBs
     await conn.execute(
@@ -275,9 +375,26 @@ async def init_db() -> None:
     await seed_default_settings()
 
 
+async def seed_station_settings(session: AsyncSession, station_id: int) -> int:
+    """Seed missing DEFAULT_SETTINGS for a given station_id."""
+    from app.models.models import AppSetting
+
+    seeded_count = 0
+    for key, (value, description) in DEFAULT_SETTINGS.items():
+        result = await session.execute(
+            select(AppSetting).where(AppSetting.station_id == station_id, AppSetting.key == key)
+        )
+        if result.scalar_one_or_none() is None:
+            session.add(
+                AppSetting(station_id=station_id, key=key, value=value, description=description)
+            )
+            seeded_count += 1
+    return seeded_count
+
+
 async def seed_default_settings() -> None:
-    """Insert default settings, file types, and default admin user if missing."""
-    from app.models.models import AppSetting, FileType, User
+    """Insert default station, settings, file types, and default admin user if missing."""
+    from app.models.models import AppSetting, FileType, StationDB, User
     from app.auth.password import hash_password
 
     if _async_session_maker is None:
@@ -286,16 +403,25 @@ async def seed_default_settings() -> None:
 
     async with _async_session_maker() as session:
         try:
-            # ── Seed app_settings (upsert: only insert if key doesn't exist) ──
-            seeded_count = 0
-            for key, (value, description) in DEFAULT_SETTINGS.items():
-                result = await session.execute(
-                    select(AppSetting).where(AppSetting.key == key)
+            # ── Ensure default station (id=1, slug='default') exists ──
+            st_res = await session.execute(select(StationDB).where(StationDB.id == 1))
+            if st_res.scalar_one_or_none() is None:
+                session.add(
+                    StationDB(
+                        id=1,
+                        slug="default",
+                        name="Cloud Radio ALOM",
+                        description="Default Station",
+                        genre="Various",
+                        icecast_mount="/live",
+                        hls_enabled=False,
+                        is_active=True,
+                    )
                 )
-                existing = result.scalar_one_or_none()
-                if existing is None:
-                    session.add(AppSetting(key=key, value=value, description=description))
-                    seeded_count += 1
+                await session.commit()
+
+            # ── Seed app_settings for station_id=1 ──
+            seeded_count = await seed_station_settings(session, station_id=1)
 
             if seeded_count > 0:
                 await session.commit()

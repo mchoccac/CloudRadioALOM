@@ -33,6 +33,7 @@ Cloud-native web-based radio automation software.
 | **passlib** | 1.7 | Password hashing (bcrypt) |
 | **Uvicorn** | 0.30 | ASGI server |
 | **SoundFile** | 0.12 | WAV file reading/writing |
+| **aiortc** | 1.10+ | WebRTC Opus ultra-low-latency microphone over UDP (`<50ms`) |
 
 ### Frontend (TypeScript)
 | Technology | Version | Purpose |
@@ -41,6 +42,7 @@ Cloud-native web-based radio automation software.
 | **React** | 18 | UI components |
 | **TypeScript** | 5 | Static typing |
 | **Tailwind CSS** | 3 | Utility-first CSS |
+| **WebRTC (`RTCPeerConnection`)** | — | Ultra-low-latency Opus microphone capture with automatic `/ws/mic` fallback |
 | **Web Audio API** | — | PCM audio streaming via WebSocket + `setSinkId` Main/PFL routing |
 | **hls.js** | 1.5+ | Low-latency HLS (`.m3u8`) playback with Icecast fallback in `/embed` |
 | **Framer Motion** | 11+ | Animations (VU meter, transitions) |
@@ -53,7 +55,8 @@ Cloud-native web-based radio automation software.
 | **Docker / Docker Compose** | Containers and orchestration |
 | **PostgreSQL 16** | Primary database |
 | **Redis 7** | Cache, queues, Pub/Sub |
-| **Caddy 2** | Optional HTTPS/WSS reverse proxy (`--profile proxy`) |
+| **Caddy 2** | Optional HTTPS/WSS reverse proxy (`--profile proxy` local `tls internal`, `--profile proxy-dns` Cloudflare DNS-01) |
+| **Coturn** | Optional STUN/TURN relay (`--profile turn`) for WebRTC behind strict NAT |
 | **ALSA / PulseAudio** | Host audio (optional) |
 
 ---
@@ -64,54 +67,51 @@ Cloud-native web-based radio automation software.
 ┌──────────────────────────────────────────────────────────────────────────────────────────┐
 │                              Frontend (Next.js 14)                                       │
 │  ┌──────────┐  ┌──────────────┐  ┌──────────┐  ┌───────────┐  ┌───────────────────────┐ │
-│  │Cart Wall │  │ Now Playing  │  │Scheduler │  │  Library  │  │ Auth / Lock / /embed  │ │
-│  │& AUX 1/2 │  │ + Segue/Queue│  │(Events)  │  │+ Duplicates│  │ (hls.js + Requests)   │ │
+│  │Cart Wall │  │ Now Playing  │  │Scheduler │  │  Library  │  │ StationSwitcher / Auth│ │
+│  │& AUX 1/2 │  │+ WebRTC Mic  │  │(Events)  │  │+ Duplicates│  │ /embed & /embed/[slug]│ │
 │  └──────────┘  └──────────────┘  └──────────┘  └───────────┘  └───────────────────────┘ │
 │       │               │               │              │                     │            │
 │       └───────────────┼───────────────┴──────────────┘─────────────────────┘            │
-│                       │                                                                  │
-│           ┌───────────┴──────────── WebSockets & Audio Routing ──────────┐              │
-│           │  /ws/status (JSON 10Hz)  │  /ws/audio (PCM + setSinkId Main) │              │
-│           │  /ws/mic (browser PCM)   │  HTTP Range PFL (+ setSinkId PFL) │              │
+│                       │  (X-Station-ID header / ?station_id=1)                           │
+│           ┌───────────┴─────── WebRTC, WebSockets & Audio Routing ───────┐              │
+│           │  WebRTC Opus (UDP/aiortc) → fallback /ws/mic (PCM S16LE)     │              │
+│           │  /ws/status?station_id=   │  /ws/audio?station_id= (Main)    │              │
+│           │  HTTP Range PFL (+ setSinkId PFL)                            │              │
 │           └──────────────────────────┬───────────────────────────────────┘              │
 │                                      │                                                   │
 ├──────────────────────────────────────┼───────────────────────────────────────────────────┤
 │                    Backend (FastAPI)  │                                                   │
 │  ┌────────────────────────────────────┴──────────────────────────────────────────────┐  │
-│  │                           RadioEngine (PyAV + NumPy)                              │  │
-│  │  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌─────────────────────────┐ │  │
-│  │  │PyAV      │ │NumPy     │ │ DSP FX   │ │Silence & │ │ Mic Mixer + Loop Bed    │ │  │
-│  │  │Decoders  │ │Mixer +   │ │(EQ,Comp, │ │DTMF Det. │ │ Auto Intro (intro_ms)   │ │  │
-│  │  │(Cue In)  │ │Crossfade │ │Multiband │ │          │ │ AUX 1/2 Overlay Decks   │ │  │
-│  │  └──────────┘ └──────────┘ │Limiter)  │ └──────────┘ └─────────────────────────┘ │  │
-│  │                            └──────────┘                                           │  │
-│  └──────┬──────────────────────┬───────────────────────┬─────────────────────────────┘  │
-│         │                      │                       │ (Non-blocking PCM fan-out)     │
-│         │                      │                       ▼                                │
-│         │                      │       ┌───────────────────────────────────────────────┐│
-│         │                      │       │ Broadcast Outputs (Background Workers)        ││
-│         │                      │       │ • MultiEncoderManager (N Icecast/Shoutcast)   ││
-│         │                      │       │ • HLSStreamer (.m3u8 + .ts, zero-CPU if off)  ││
-│         │                      │       └───────────────────────────────────────────────┘│
-│         ▲                      ▲                       ▲                       ▲        │
-│         │ Pub/Sub (10Hz)       │ REST API              │ RPUSH/LPOP            │ dtmf   │
-│  ┌──────┴──────────┐  ┌────────┴─────────┐  ┌──────────┴─────────┐  ┌──────────┴──────┐ │
-│  │  Redis (Cache)  │  │  FastAPI Routes  │  │   PostgreSQL DB    │  │  DTMF Manager   │ │
-│  │  • Queue (List) │  │  • /api/*        │  │  • Library + BPM   │  │  • Goertzel Det.│ │
-│  │  • PubSub       │  │  • /api/encoders │  │  • SHA-256 Hashes  │  │  • AudioLineIn  │ │
-│  │  • Status       │  │  • /api/stream/  │  │  • Smart Playlists │  └─────────────────┘ │
-│  └─────────────────┘  │    hls/*         │  │  • BroadcastEnc.   │  ┌─────────────────┐ │
-│                       │  • /api/aux/*    │  │  • SongRequests    │  │Webhook / RDS /  │ │
-│                       │  • /api/requests │  │  • AuditLogs       │  │TuneIn Dispatcher│ │
-│                       │  • /api/audit-   │  │  • Ad Campaigns    │  │(Anti-SSRF)      │ │
-│                       │    logs & metrics│  │  • FormatClocks    │  └─────────────────┘ │
-│                       └──────────────────┘  └────────────────────┘                      │
+│  │  EngineRegistry (Multi-Station: dict[station_id, StationRuntime])                 │  │
+│  │  ┌──────────────────────────────────────────────────────────────────────────────┐ │  │
+│  │  │ RadioEngine (PyAV + NumPy) + RadioScheduler + DSPChain + AuxPlayer (per ID)  │ │  │
+│  │  │ • Crossfade / Cue In / Auto Intro / Mic Mixer + Loop Bed / Silence & DTMF   │ │  │
+│  │  └──────┬──────────────────────┬───────────────────────┬────────────────────────┘ │  │
+│  └─────────┼──────────────────────┼───────────────────────┼──────────────────────────┘  │
+│            │                      │                       │ (Non-blocking PCM fan-out)     │
+│            │                      │                       ▼                                │
+│            │                      │       ┌───────────────────────────────────────────────┐│
+│            │                      │       │ Broadcast Outputs (Per-Station Workers)       ││
+│            │                      │       │ • MultiEncoderManager (N Icecast/Shoutcast)   ││
+│            │                      │       │ • HLSStreamer (/tmp/cloud_radio_hls/{id})     ││
+│            │                      │       └───────────────────────────────────────────────┘│
+│            ▲                      ▲                       ▲                       ▲        │
+│            │ Pub/Sub (10Hz)       │ REST API              │ RPUSH/LPOP            │ dtmf   │
+│  ┌─────────┴─────────┐  ┌────────┴─────────┐  ┌──────────┴─────────┐  ┌──────────┴──────┐ │
+│  │  Redis (Namespaced)│ │  FastAPI Routes  │  │   PostgreSQL DB    │  │  DTMF & Webhooks│ │
+│  │  • station:{id}:  │  │  • /api/stations │  │  • StationDB &     │  │  • Goertzel Det.│ │
+│  │    queue & status │  │  • /api/webrtc/* │  │    UserStationDB   │  │  • TuneIn / RDS │ │
+│  │  • station:{id}:  │  │  • /api/public/  │  │  • station_id FK   │  │  • Anti-SSRF    │ │
+│  │    auto_dj_*      │  │    {slug}/*      │  │    across models   │  │    Webhooks     │ │
+│  └───────────────────┘  │  • /api/stream/  │  │  • AppSetting(id,  │  └─────────────────┘ │
+│                         │    hls/{slug}/*  │  │    station_id,key) │                      │
+│                         └──────────────────┘  └────────────────────┘                      │
 │                                                                                          │
 │  ┌──────────────────────────────────────────────────────────────────────────────────┐  │
 │  │  Background Workers (asyncio / ThreadPoolExecutor)                               │  │
 │  │  • RSS Fetcher (Audio Enclosures + Text Headlines → Piper TTS Bulletins)         │  │
 │  │  • BPMScanner & LUFSScanner (ThreadPoolExecutor off-loop)                        │  │
-│  │  • Auto-DJ Pro (Format Clocks + Power/Recurrent/Gold + Anti-Repeat)              │  │
+│  │  • Auto-DJ Pro (Per-Station Format Clocks + Power/Recurrent/Gold + Anti-Repeat)  │  │
 │  └──────────────────────────────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -148,7 +148,7 @@ MP3/FLAC/WAV/OGG File
          │
          ▼
   ┌─────────────┐
-  │  Mic Mixer  │  Browser microphone mixing (WebSocket /ws/mic)
+  │  Mic Mixer  │  WebRTC Opus (<50ms, aiortc) with automatic /ws/mic PCM fallback
   │  & Loop Bed │  Automatic ducking + looping Bed music with smooth fade-out
   └──────┬──────┘
          │
@@ -517,6 +517,11 @@ To enable the optional **Caddy HTTPS/WSS reverse proxy** (required for browser m
   # Set RADIO_DOMAIN=radio.yourdomain.com and CF_API_TOKEN=... in .env, then:
   docker compose --profile proxy-dns up -d --build
   ```
+- **Optional TURN/STUN Relay for WebRTC behind strict NAT (`coturn`):**
+  ```bash
+  # Configure COTURN_* and WEBRTC_TURN_* in .env, then:
+  docker compose --profile turn up -d
+  ```
 
 - **Frontend:** http://localhost:3000
 - **Backend API:** http://localhost:8000
@@ -538,7 +543,8 @@ On first startup, a default administrator account is created automatically:
 ## REST API
 
 > [!NOTE]
-> **Authentication Required:** All business endpoints require an `Authorization: Bearer <access_token>` header (plus module-specific permissions). Public endpoints are limited to `/api/auth/login`, `/api/auth/refresh`, `/api/auth/status`, `/api/status`, `/api/health`, `/api/metrics`, `/api/public/*`, `/api/stream/hls/*`, `POST /api/requests` (rate-limited), and `/`. You can test the entire API interactively from **Swagger UI** (`http://localhost:8000/docs`) using the **Authorize** button.
+> **Authentication & Multi-Station Resolution:** All business endpoints require an `Authorization: Bearer <access_token>` header (plus module-specific permissions). Public endpoints are limited to `/api/auth/login`, `/api/auth/refresh`, `/api/auth/status`, `/api/status`, `/api/health`, `/api/metrics`, `/api/webrtc/config`, `/api/stations` (read), `/api/public/*`, `/api/stream/hls/*`, `POST /api/requests`, `POST /api/public/{station_slug}/requests` (rate-limited), and `/`.
+> Multi-station requests resolve the active station via `?station_id=<id>` → `X-Station-ID: <id>` header → default `1` (`slug="default"`), preserving 100% backward compatibility. You can test the entire API interactively from **Swagger UI** (`http://localhost:8000/docs`) using the **Authorize** button.
 
 ### Playback
 
@@ -808,9 +814,11 @@ On first startup, a default administrator account is created automatically:
 | `/api/metadata/broadcast-outputs` | GET / PUT | Get or update TuneIn AIR & RDS (TCP/UDP) metadata outputs |
 | `/api/metadata/webhooks` | GET / PUT | Get or update webhook config (anti-SSRF validated) |
 | `/api/metadata/webhooks/test` | POST | Send a test Now Playing webhook payload |
-| `/api/public/now-playing` | GET | Public read-only Now Playing metadata widget endpoint (with `stream_urls`) |
+| `/api/public/now-playing` | GET | Public read-only Now Playing metadata widget endpoint for default station (with `stream_urls`) |
+| `/api/public/{station_slug}/now-playing` | GET | Public read-only Now Playing metadata widget endpoint for a specific station slug |
 | `/api/public/history` | GET | Public read-only recent playback history endpoint |
-| `/api/public/catalog` | GET | Public read-only searchable music catalog for the `/embed` request widget |
+| `/api/public/catalog` | GET | Public read-only searchable music catalog for the `/embed` request widget (default station) |
+| `/api/public/{station_slug}/catalog` | GET | Public read-only searchable music catalog for a specific station slug |
 
 ### Broadcast Pro (Multi-Encoder, HLS, AUX Players, Song Requests & Audit Log)
 
@@ -820,17 +828,38 @@ On first startup, a default administrator account is created automatically:
 | `/api/encoders/{encoder_id}` | PUT / DELETE | Update or delete a broadcast encoder |
 | `/api/encoders/{encoder_id}/toggle` | POST | Enable or disable an encoder destination |
 | `/api/settings/hls` | GET / PUT | Get or update HLS output settings |
-| `/api/stream/hls/index.m3u8` | GET | Public HLS live playlist |
-| `/api/stream/hls/{segment_name}` | GET | Public HLS MPEG-TS segment |
+| `/api/stream/hls/index.m3u8` | GET | Public HLS live playlist (default station) |
+| `/api/stream/hls/{segment_name}` | GET | Public HLS MPEG-TS segment (default station) |
+| `/api/stream/hls/{station_slug}/index.m3u8` | GET | Public HLS live playlist for a specific station slug |
+| `/api/stream/hls/{station_slug}/{segment_name}` | GET | Public HLS MPEG-TS segment for a specific station slug |
 | `/api/aux/status` | GET | Get status of AUX players |
 | `/api/aux/{slot}/play` | POST | Play an audio file in an AUX player slot |
 | `/api/aux/{slot}/stop` | POST | Stop an AUX player slot |
 | `/api/aux/{slot}/volume` | PUT | Set AUX player slot volume |
 | `/api/requests` | POST / GET | Submit a listener song request (public, rate-limited) or list requests |
+| `/api/public/{station_slug}/requests` | POST | Submit a public listener song request for a specific station slug |
 | `/api/requests/{req_id}/approve` | POST | Approve a song request and enqueue it |
 | `/api/requests/{req_id}/reject` | POST | Reject a song request |
 | `/api/audit-logs` | GET | List system audit log entries |
 | `/api/audit-logs/export` | GET | Export audit logs as CSV |
+
+### WebRTC Microphone (Ultra-Low Latency)
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/webrtc/config` | GET | Return WebRTC availability and STUN/TURN ICE servers |
+| `/api/webrtc/mic/offer` | POST | Negotiate SDP offer/answer (`aiortc` Opus) and start mic capture (`use_mic` required) |
+| `/api/webrtc/mic/{peer_id}` | DELETE | Close an active WebRTC microphone peer session (`use_mic` required) |
+
+### Multi-Station Management (Multi-Tenant)
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/stations` | GET / POST | List accessible stations (with live runtime state) or create a new station (Admin) |
+| `/api/stations/{station_id}` | GET / PUT / DELETE | Get, update, or delete a station (`id=1` default station is protected) |
+| `/api/stations/{station_id}/start` | POST | Start a station's `StationRuntime` in `EngineRegistry` (Admin) |
+| `/api/stations/{station_id}/stop` | POST | Stop a station's `StationRuntime` cleanly (Admin) |
+| `/api/stations/{station_id}/users` | PUT | Assign operator access (`UserStationDB`) for a station (Admin) |
 
 ### Observability & Metrics
 
@@ -852,10 +881,11 @@ On first startup, a default administrator account is created automatically:
 
 ### 1. `/ws/status` — Real-Time Status
 
-Connect to `ws://localhost:8000/ws/status?token=<access_token>` to receive real-time updates (10Hz).
+Connect to `ws://localhost:8000/ws/status?token=<access_token>&station_id=1` to receive real-time updates (10Hz).
 
-**Required query params:**
-- `token` — Valid JWT `access_token` (connection is closed with code `4001` if missing or invalid; each control action validates user permissions).
+**Query params:**
+- `token` (required) — Valid JWT `access_token` (connection is closed with code `4001` if missing or invalid; each control action validates user permissions).
+- `station_id` (optional, default `1`) — Target station ID (validated against per-station RBAC).
 
 **Status message (server → client):**
 
@@ -914,7 +944,7 @@ Connect to `ws://localhost:8000/ws/status?token=<access_token>` to receive real-
 
 ### 2. `/ws/audio` — PCM Audio Streaming
 
-Connect to `ws://localhost:8000/ws/audio` to receive uncompressed PCM audio.
+Connect to `ws://localhost:8000/ws/audio?token=<access_token>&station_id=1` to receive uncompressed PCM audio.
 
 - **Format:** S16LE (signed 16-bit little-endian)
 - **Channels:** 2 (stereo)
@@ -935,9 +965,9 @@ The first message is a JSON descriptor with the audio format:
 
 Subsequent messages are binary chunks containing raw PCM data.
 
-### 3. `/ws/mic` — Browser Microphone
+### 3. `/ws/mic` — Browser Microphone (Automatic Fallback)
 
-Connect to `ws://localhost:8000/ws/mic` to stream browser microphone audio to the server.
+Connect to `ws://localhost:8000/ws/mic?token=<access_token>&station_id=1` to stream browser microphone audio to the server when WebRTC (`POST /api/webrtc/mic/offer`) is unavailable (e.g., plain HTTP on LAN or strict NAT/UDP failure).
 
 - **Format:** S16LE (signed 16-bit little-endian)
 - **Channels:** 1 (mono)
@@ -1005,6 +1035,8 @@ The browser sends binary PCM chunks, and the server mixes them into the main out
 - **Live Studio Pro** (Auto Intro sweeper overlay on `intro_ms`, smooth Scheduler overlay ducking, looping Mic Bed with fade-out, and independent browser Main/PFL audio routing via `setSinkId`)
 - **Smart Library & Auto-DJ Pro** (background BPM detection, `Power`/`Recurrent`/`Gold` rotation tiers, dynamic rule-based Smart Playlists, and exact SHA-256 + normalized Duplicate Detector)
 - **Cloud-Native Bulletins & Public `/embed` Widget** (text RSS/Atom headlines → Piper TTS with optional bed, public `/embed` `<iframe>` widget with `hls.js` + Icecast fallback, and listener Song Requests validated against Auto-DJ separation rules)
+- **WebRTC Ultra-Low-Latency Microphone (`<50ms`)** (`aiortc` Opus over UDP with STUN/TURN support via optional `--profile turn`, transparent automatic fallback to `/ws/mic` PCM on HTTP/ICE failure, and `WebRTC • Opus` / `WS • PCM` status badge)
+- **Multi-Station (Multi-Tenant) Architecture** (`EngineRegistry` managing isolated per-station `RadioEngine`/`RadioScheduler`/HLS/Redis queues, `StationSwitcher` in header, Admin `Stations` tab, per-station RBAC via `UserStationDB`, and `/embed/[slug]` public widgets with 100% zero-friction default `station_id=1` compatibility)
 
 ---
 

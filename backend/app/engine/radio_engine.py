@@ -643,7 +643,11 @@ class RadioEngine:
       - All mixed PCM is broadcast to all WebSocket audio clients
     """
 
-    def __init__(self):
+    def __init__(self, station_id: int = 1):
+        self.station_id: int = station_id
+        self.queue_key: str = f"station:{station_id}:queue"
+        self.status_channel: str = f"station:{station_id}:status"
+        self.local_queue_key: str = f"station:{station_id}:local_queue"
         self._queue: List[TrackData] = []
         self._current_index: int = -1
         # Try to load volume from Redis first, fall back to config default
@@ -653,7 +657,13 @@ class RadioEngine:
                 host=settings.redis_host,
                 port=settings.redis_port,
                 decode_responses=True
-            ).get("engine_volume")
+            ).get(f"station:{station_id}:engine_volume")
+            if redis_vol is None and station_id == 1:
+                redis_vol = redis.Redis(
+                    host=settings.redis_host,
+                    port=settings.redis_port,
+                    decode_responses=True
+                ).get("engine_volume")
             if redis_vol is not None:
                 self._volume = max(0.0, min(1.0, float(redis_vol)))
         except Exception:
@@ -694,6 +704,7 @@ class RadioEngine:
         self._audio_stream_thread: Optional[threading.Thread] = None
 
         # Crossfade settings
+        self._cf_enabled: bool = True
         self._cf_fade_in_ms: int = settings.crossfade_fade_in_ms
         self._cf_fade_out_ms: int = settings.crossfade_fade_out_ms
         self._cf_mix_point_ms: int = settings.crossfade_mix_ms
@@ -723,6 +734,7 @@ class RadioEngine:
         self._original_volume = self._volume
         
         # Microphone settings
+        self._mic_enabled: bool = True
         self._mic_ducking_level: float = 0.2
         self._mic_amplifier: float = 1.0
         self._mic_bed_enabled: bool = False
@@ -912,7 +924,7 @@ class RadioEngine:
                 try:
                     status_json = status_queue.get(timeout=0.5)
                     if self.redis_sync:
-                        self.redis_sync.publish("radio_status", status_json)
+                        self.redis_sync.publish(self.status_channel, status_json)
                 except queue_module.Empty:
                     continue
                 except Exception:
@@ -970,7 +982,7 @@ class RadioEngine:
 
                     # Mix in AUX 1 & AUX 2 decks
                     from app.engine.aux_player import get_aux_manager
-                    mixed = get_aux_manager().mix_into(mixed)
+                    mixed = get_aux_manager(self.station_id).mix_into(mixed)
 
                     # Mix in TTS announcement if active
                     if self._tts_active:
@@ -990,7 +1002,7 @@ class RadioEngine:
                     # Apply DSP effects chain (EQ, Compressor, AutoAmp, etc.)
                     # NOTE: DSP is applied BEFORE Voice Track mixing so the VT
                     # doesn't trigger the compressor/autoamp and cause distortion.
-                    dsp_chain = get_dsp_chain()
+                    dsp_chain = get_dsp_chain(self.station_id)
                     mixed = dsp_chain.process(mixed)
 
                     # Mix in Voice Track if active (post-DSP, so VT doesn't distort)
@@ -1002,8 +1014,8 @@ class RadioEngine:
 
                     from app.services.encoder_manager import get_encoder_manager
                     from app.services.hls_streamer import get_hls_streamer
-                    get_encoder_manager().push_audio_chunk(mixed)
-                    get_hls_streamer().push_audio_chunk(mixed)
+                    get_encoder_manager(self.station_id).push_audio_chunk(mixed)
+                    get_hls_streamer(self.station_id).push_audio_chunk(mixed)
 
                     # Calculate Stereo VU + Clip + Momentary LUFS (post-DSP)
                     self._vu_level, self._vu_left, self._vu_right, self._clip_detected = self._calculate_stereo_vu(mixed)
@@ -1706,7 +1718,7 @@ class RadioEngine:
                 # Try to pull from Redis if local queue is empty
                 if self.redis_sync:
                     try:
-                        item_json = self.redis_sync.lpop("radio_queue")
+                        item_json = self.redis_sync.lpop(self.queue_key)
                         if item_json:
                             import json
                             data = json.loads(item_json)
@@ -1762,7 +1774,7 @@ class RadioEngine:
         )
         from app.services.encoder_manager import get_encoder_manager
         asyncio.run_coroutine_threadsafe(
-            get_encoder_manager().update_metadata_all(
+            get_encoder_manager(self.station_id).update_metadata_all(
                 artist,
                 title,
                 do_not_send_title=bool(getattr(track, "do_not_send_title", False)),
@@ -1873,6 +1885,7 @@ class RadioEngine:
                 async with sf() as session:
                     res = await session.execute(
                         select(AppSetting).where(
+                            AppSetting.station_id == self.station_id,
                             AppSetting.key.in_([
                                 "metadata_webhooks",
                                 "tunein_enabled", "tunein_partner_id", "tunein_partner_key", "tunein_station_id",
@@ -2146,7 +2159,7 @@ class RadioEngine:
             if next_idx >= len(self._queue):
                 if self.redis_sync:
                     try:
-                        item_json = self.redis_sync.lpop("radio_queue")
+                        item_json = self.redis_sync.lpop(self.queue_key)
                         if item_json:
                             import json
                             data = json.loads(item_json)
@@ -2229,7 +2242,7 @@ class RadioEngine:
                         import json
                         
                         for _ in range(needed):
-                            item_json = self.redis_sync.lpop("radio_queue")
+                            item_json = self.redis_sync.lpop(self.queue_key)
                             if item_json:
                                 data = json.loads(item_json)
                                 track = TrackData(
@@ -2304,16 +2317,20 @@ class RadioEngine:
 
     def set_crossfade_settings(self, fade_in_ms: int, fade_out_ms: int,
                                 mix_point_ms: int, trigger_mix_at_db: float,
-                                start_fade_out_on_mix: bool):
+                                start_fade_out_on_mix: bool,
+                                enabled: bool = True):
         """Update crossfade settings at runtime."""
         with self._lock:
+            self._cf_enabled = bool(enabled)
             self._cf_fade_in_ms = fade_in_ms
             self._cf_fade_out_ms = fade_out_ms
             self._cf_mix_point_ms = mix_point_ms
             self._cf_trigger_mix_at_db = trigger_mix_at_db
             self._cf_start_fade_out_on_mix = start_fade_out_on_mix
+            if not self._cf_enabled:
+                self._stop_crossfade_monitor()
             logger.info(
-                f"Crossfade settings updated: fade_in={fade_in_ms}ms, "
+                f"Crossfade settings updated: enabled={self._cf_enabled}, fade_in={fade_in_ms}ms, "
                 f"fade_out={fade_out_ms}ms, mix_point={mix_point_ms}ms, "
                 f"trigger={trigger_mix_at_db}dB, "
                 f"start_fade_out_on_mix={start_fade_out_on_mix}"
@@ -2324,12 +2341,12 @@ class RadioEngine:
         self._stop_crossfade_monitor()
 
         with self._lock:
-            if self._crossfading or self._state != PlaybackState.playing:
+            if not self._cf_enabled or self._crossfading or self._state != PlaybackState.playing:
                 return
             next_idx = self._current_index + 1
             if next_idx >= len(self._queue):
                 # Try to peek in Redis
-                if self.redis_sync and self.redis_sync.llen("radio_queue") > 0:
+                if self.redis_sync and self.redis_sync.llen(self.queue_key) > 0:
                     pass # We have tracks in Redis, continue monitor
                 else:
                     return
@@ -2352,7 +2369,7 @@ class RadioEngine:
                             continue
 
                         next_idx = self._current_index + 1
-                        if next_idx >= len(self._queue) and not (self.redis_sync and self.redis_sync.llen("radio_queue") > 0):
+                        if next_idx >= len(self._queue) and not (self.redis_sync and self.redis_sync.llen(self.queue_key) > 0):
                             break
 
                         current_track = self._queue[self._current_index]
@@ -2511,7 +2528,7 @@ class RadioEngine:
             if next_idx >= len(self._queue):
                 if self.redis_sync:
                     try:
-                        item_json = self.redis_sync.lpop("radio_queue")
+                        item_json = self.redis_sync.lpop(self.queue_key)
                         if item_json:
                             import json
                             data = json.loads(item_json)
@@ -2893,7 +2910,7 @@ class RadioEngine:
             # Also clear Redis queue
             if self.redis_sync:
                 try:
-                    self.redis_sync.delete("radio_queue")
+                    self.redis_sync.delete(self.queue_key)
                     logger.info("Redis queue cleared via engine.clear_queue()")
                 except Exception as e:
                     logger.error(f"Error clearing Redis queue: {e}")
@@ -3006,7 +3023,7 @@ class RadioEngine:
             # Fetch pending tracks from Redis and append them to queue_items
             if self.redis_sync:
                 try:
-                    redis_items = self.redis_sync.lrange("radio_queue", 0, -1)
+                    redis_items = self.redis_sync.lrange(self.queue_key, 0, -1)
                     if redis_items:
                         import json
                         for item_str in redis_items:
@@ -3063,14 +3080,14 @@ class RadioEngine:
     def _get_encoders_status(self) -> Dict[str, Any]:
         try:
             from app.services.encoder_manager import get_encoder_manager
-            return get_encoder_manager().get_all_statuses()
+            return get_encoder_manager(self.station_id).get_all_statuses()
         except Exception:
             return {}
 
     def _get_hls_active(self) -> bool:
         try:
             from app.services.hls_streamer import get_hls_streamer
-            return get_hls_streamer().is_active()
+            return get_hls_streamer(self.station_id).is_active()
         except Exception:
             return False
 
@@ -3349,6 +3366,9 @@ class RadioEngine:
         Ducking: music volume is lowered to configured ducking level.
         """
         with self._lock:
+            if not self._mic_enabled:
+                logger.warning("Microphone activation ignored: mic module is disabled")
+                return
             if not self._mic_active:
                 while not self._mic_buffer.empty():
                     try:
@@ -3502,7 +3522,12 @@ class RadioEngine:
 
     def update_mic_settings(self, settings: Dict[str, Any]):
         """Update global microphone settings."""
+        should_turn_off = False
         with self._lock:
+            if "enabled" in settings:
+                self._mic_enabled = bool(settings["enabled"])
+                if not self._mic_enabled and self._mic_active:
+                    should_turn_off = True
             if "ducking_level" in settings:
                 self._mic_ducking_level = float(settings["ducking_level"])
                 # If mic is already active, update volume immediately
@@ -3523,9 +3548,11 @@ class RadioEngine:
                 self._mic_bed_fade_out_ms = int(settings["bed_fade_out_ms"])
 
             logger.info(
-                f"Microphone settings updated: ducking={self._mic_ducking_level}, "
+                f"Microphone settings updated: enabled={self._mic_enabled}, ducking={self._mic_ducking_level}, "
                 f"amp={self._mic_amplifier}, bed_enabled={self._mic_bed_enabled}"
             )
+        if should_turn_off:
+            self.mic_off()
 
     # ─── Silence Detector ───────────────────────────────────────
 
@@ -3769,21 +3796,18 @@ class RadioEngine:
         logger.info("Engine cleaned up and active queue saved to Redis")
 
 
-# Singleton instance
-_engine_instance: Optional[RadioEngine] = None
+# Per-station engine registry
+_engines: dict[int, RadioEngine] = {}
 
 
-def get_engine() -> RadioEngine:
-    """Get or create the singleton engine instance."""
-    global _engine_instance
-    if _engine_instance is None:
-        _engine_instance = RadioEngine()
-        # Capture the main asyncio event loop (uvicorn's loop) so that
-        # async tasks (e.g. loading auxiliary playlist from DB) can be
-        # scheduled from background threads (e.g. audio stream thread).
+def get_engine(station_id: int = 1) -> RadioEngine:
+    """Get or create the RadioEngine instance for a given station_id."""
+    if station_id not in _engines:
+        eng = RadioEngine(station_id=station_id)
         try:
-            _engine_instance._main_loop = asyncio.get_running_loop()
+            eng._main_loop = asyncio.get_running_loop()
         except RuntimeError:
             pass
-    return _engine_instance
+        _engines[station_id] = eng
+    return _engines[station_id]
 

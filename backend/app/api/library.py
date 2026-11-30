@@ -30,7 +30,7 @@ from app.models.models import FileType, MusicTrack, TrackTag, AppSetting
 from app.services.library_scanner import LibraryScanner
 from app.utils.waveform import generate_waveform_peaks
 from app.api.settings import _set_setting
-from app.auth.deps import get_current_user, require_permission, PERM_MANAGE_LIBRARY
+from app.auth.deps import get_current_user, get_current_station_id, require_permission, PERM_MANAGE_LIBRARY
 
 _scan_in_progress = False
 
@@ -123,6 +123,7 @@ async def list_tracks(
     artist: Optional[str] = Query(None, description="Filter by artist"),
     genre: Optional[str] = Query(None, description="Filter by genre"),
     tags: Optional[str] = Query(None, description="Comma-separated tag names"),
+    station_id: int = Depends(get_current_station_id),
     db: AsyncSession = Depends(get_session),
 ):
     """List/search tracks in the music library with pagination."""
@@ -136,6 +137,7 @@ async def list_tracks(
         tags=tag_list,
         page=page,
         page_size=page_size,
+        station_id=station_id,
     )
 
     return MusicTrackListResponse(
@@ -249,10 +251,15 @@ async def auto_trim_track(
 # ─── Library Scanning ──────────────────────────────────────────────────
 
 @router.get("/scan/status")
-async def get_scan_status(db: AsyncSession = Depends(get_session)):
+async def get_scan_status(
+    station_id: int = Depends(get_current_station_id),
+    db: AsyncSession = Depends(get_session),
+):
     """Get the current scan status and configured paths."""
     from sqlalchemy import select
-    result = await db.execute(select(AppSetting).where(AppSetting.key == "library_scan_paths"))
+    result = await db.execute(
+        select(AppSetting).where(AppSetting.station_id == station_id, AppSetting.key == "library_scan_paths")
+    )
     setting = result.scalar_one_or_none()
     scan_paths = setting.value if setting else "/audio, /musica"
     return {"is_scanning": _scan_in_progress, "scan_paths": scan_paths}
@@ -264,16 +271,24 @@ class ScanPathsRequest(BaseModel):
 @router.post("/scan/paths", dependencies=[Depends(require_permission(PERM_MANAGE_LIBRARY))])
 async def save_scan_paths(
     request: ScanPathsRequest,
-    db: AsyncSession = Depends(get_session)
+    station_id: int = Depends(get_current_station_id),
+    db: AsyncSession = Depends(get_session),
 ):
     """Save the comma separated list of scan paths."""
     from sqlalchemy import select
-    result = await db.execute(select(AppSetting).where(AppSetting.key == "library_scan_paths"))
+    result = await db.execute(
+        select(AppSetting).where(AppSetting.station_id == station_id, AppSetting.key == "library_scan_paths")
+    )
     setting = result.scalar_one_or_none()
     if setting:
         setting.value = request.paths
     else:
-        setting = AppSetting(key="library_scan_paths", value=request.paths, description="Comma separated library scan paths")
+        setting = AppSetting(
+            station_id=station_id,
+            key="library_scan_paths",
+            value=request.paths,
+            description="Comma separated library scan paths",
+        )
         db.add(setting)
     await db.commit()
     return {"status": "ok"}
@@ -444,14 +459,19 @@ async def scan_lufs(request: LufsScanRequest, background_tasks: BackgroundTasks,
 
 
 @router.get("/scan-lufs/status")
-async def get_lufs_scan_status(db: AsyncSession = Depends(get_session)):
+async def get_lufs_scan_status(
+    station_id: int = Depends(get_current_station_id),
+    db: AsyncSession = Depends(get_session),
+):
     """Get the current LUFS scan status with progress."""
     scanner = _get_lufs_scanner()
     
     max_workers = scanner._max_workers
     if not _lufs_scan_in_progress:
         from sqlalchemy import select
-        result = await db.execute(select(AppSetting).where(AppSetting.key == "lufs_max_workers"))
+        result = await db.execute(
+            select(AppSetting).where(AppSetting.station_id == station_id, AppSetting.key == "lufs_max_workers")
+        )
         setting = result.scalar_one_or_none()
         if setting and setting.value.isdigit():
             max_workers = int(setting.value)

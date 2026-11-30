@@ -23,7 +23,7 @@ from app.models.models import AppSetting
 from app.services.stream_archiver import get_archiver, FORMAT_CONFIG
 from app.engine.radio_engine import get_engine
 from app.redis_client import get_redis
-from app.auth.deps import get_current_user, require_permission, PERM_EDIT_SETTINGS
+from app.auth.deps import get_current_user, get_current_station_id, require_permission, PERM_EDIT_SETTINGS
 
 logger = logging.getLogger(__name__)
 
@@ -60,10 +60,12 @@ async def trigger_cloud_backup_sync():
 # ─── Helpers: read settings from DB/Redis ────────────────────────────────
 
 
-async def _get_archive_enabled(db: AsyncSession) -> bool:
+async def _get_archive_enabled(db: AsyncSession, station_id: int = 1) -> bool:
     """Get archive enabled from DB, fallback to True."""
     result = await db.execute(
-        select(AppSetting).where(AppSetting.key == "archive_enabled")
+        select(AppSetting).where(
+            AppSetting.station_id == station_id, AppSetting.key == "archive_enabled"
+        )
     )
     setting = result.scalar_one_or_none()
     if setting and setting.value:
@@ -71,10 +73,12 @@ async def _get_archive_enabled(db: AsyncSession) -> bool:
     return True
 
 
-async def _get_retention_days(db: AsyncSession) -> int:
+async def _get_retention_days(db: AsyncSession, station_id: int = 1) -> int:
     """Get archive retention days from DB, fallback to 30."""
     result = await db.execute(
-        select(AppSetting).where(AppSetting.key == "archive_retention_days")
+        select(AppSetting).where(
+            AppSetting.station_id == station_id, AppSetting.key == "archive_retention_days"
+        )
     )
     setting = result.scalar_one_or_none()
     if setting and setting.value:
@@ -85,13 +89,14 @@ async def _get_retention_days(db: AsyncSession) -> int:
     return 30
 
 
-async def _get_archive_format() -> str:
+async def _get_archive_format(station_id: int = 1) -> str:
     """Get archive format from Redis, fallback to 'mp3'."""
+    from app.services.redis_queue import archive_redis_key
     fmt = "mp3"
     try:
         redis = get_redis()
         if redis:
-            val = await redis.get("archive_format")
+            val = await redis.get(archive_redis_key(station_id, "format"))
             if val:
                 if isinstance(val, (bytes, bytearray)):
                     fmt = val.decode()
@@ -102,13 +107,14 @@ async def _get_archive_format() -> str:
     return fmt
 
 
-async def _get_archive_bitrate() -> int:
+async def _get_archive_bitrate(station_id: int = 1) -> int:
     """Get archive bitrate from Redis, fallback to 128000."""
+    from app.services.redis_queue import archive_redis_key
     bitrate = 128000
     try:
         redis = get_redis()
         if redis:
-            val = await redis.get("archive_bitrate")
+            val = await redis.get(archive_redis_key(station_id, "bitrate"))
             if val:
                 bitrate = int(val)
     except Exception:
@@ -116,25 +122,33 @@ async def _get_archive_bitrate() -> int:
     return bitrate
 
 
-async def _set_archive_enabled(db: AsyncSession, enabled: bool):
+async def _set_archive_enabled(db: AsyncSession, enabled: bool, station_id: int = 1):
     """Persist archive_enabled to DB and Redis."""
+    from app.services.redis_queue import archive_redis_key
     str_val = "true" if enabled else "false"
     # Upsert DB
     result = await db.execute(
-        select(AppSetting).where(AppSetting.key == "archive_enabled")
+        select(AppSetting).where(
+            AppSetting.station_id == station_id, AppSetting.key == "archive_enabled"
+        )
     )
     setting = result.scalar_one_or_none()
     if setting:
         setting.value = str_val
     else:
-        setting = AppSetting(key="archive_enabled", value=str_val, description="Enable stream recording")
+        setting = AppSetting(
+            station_id=station_id,
+            key="archive_enabled",
+            value=str_val,
+            description="Enable stream recording",
+        )
         db.add(setting)
     await db.commit()
     # Update Redis
     try:
         redis = get_redis()
         if redis:
-            await redis.set("archive_enabled", str_val)
+            await redis.set(archive_redis_key(station_id, "enabled"), str_val)
     except Exception:
         pass
 
@@ -150,12 +164,15 @@ def _build_archive_pattern(fmt: str) -> str:
 
 
 @router.get("/files")
-async def list_archive_files(db: AsyncSession = Depends(get_session)):
+async def list_archive_files(
+    station_id: int = Depends(get_current_station_id),
+    db: AsyncSession = Depends(get_session),
+):
     """List all archive recording files."""
-    retention_days = await _get_retention_days(db)
-    archive_fmt = await _get_archive_format()
-    archive_bitrate = await _get_archive_bitrate()
-    archive_enabled = await _get_archive_enabled(db)
+    retention_days = await _get_retention_days(db, station_id=station_id)
+    archive_fmt = await _get_archive_format(station_id=station_id)
+    archive_bitrate = await _get_archive_bitrate(station_id=station_id)
+    archive_enabled = await _get_archive_enabled(db, station_id=station_id)
     archive_dir = Path(settings.archive_dir)
     if not archive_dir.exists():
         return {
@@ -223,23 +240,24 @@ async def download_archive_file(filename: str):
 @router.post("/toggle", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
 async def toggle_archive(
     request: ArchiveToggleRequest,
+    station_id: int = Depends(get_current_station_id),
     db: AsyncSession = Depends(get_session),
 ):
     """Start or stop the stream archiver."""
     archiver = get_archiver()
-    engine = get_engine()
+    engine = get_engine(station_id)
 
     if request.enabled:
         if archiver._running:
             return {"enabled": True, "message": "Archive already running"}
         archiver.start(engine)
-        await _set_archive_enabled(db, True)
+        await _set_archive_enabled(db, True, station_id=station_id)
         logger.info("Stream archive toggled ON via API")
         return {"enabled": True, "message": "Archive started"}
     else:
         if not archiver._running:
             return {"enabled": False, "message": "Archive already stopped"}
         await archiver.stop()
-        await _set_archive_enabled(db, False)
+        await _set_archive_enabled(db, False, station_id=station_id)
         logger.info("Stream archive toggled OFF via API")
         return {"enabled": False, "message": "Archive stopped"}

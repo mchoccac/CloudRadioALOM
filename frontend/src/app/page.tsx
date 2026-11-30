@@ -11,6 +11,7 @@ import { useSettings } from '../lib/SettingsContext';
 import { useToast } from '../lib/ToastContext';
 import { RequirePermission } from '../lib/RequirePermission';
 import { StudioUtilityBar } from '../components/StudioUtilityBar';
+import { StationSwitcher } from '../components/StationSwitcher';
 import { GettingStartedTour } from '../components/GettingStartedTour';
 
 import { NowPlaying } from '../components/NowPlaying';
@@ -316,6 +317,7 @@ export default function Home() {
           <div className="ml-4 pl-4 border-l border-studio-border">
             <ConnectionIndicator connected={radio.connected} />
           </div>
+          <StationSwitcher />
         </div>
 
         <div className="flex items-center gap-4">

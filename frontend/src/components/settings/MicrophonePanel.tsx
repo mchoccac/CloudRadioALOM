@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useToast } from '../../lib/ToastContext';
+import { SettingsSyncBar } from './SettingsSyncBar';
 import { useI18n } from '../../lib/I18nContext';
 import { useSettings } from '../../lib/SettingsContext';
 import { RequirePermission } from '../../lib/RequirePermission';
@@ -10,6 +11,7 @@ import { RequirePermission } from '../../lib/RequirePermission';
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 interface MicrophoneSettings {
+  enabled: boolean;
   ducking_level: number;
   mic_amplifier: number;
   push_to_talk: boolean;
@@ -45,6 +47,7 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
   const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
   const [sinkIdSupported, setSinkIdSupported] = useState<boolean>(true);
   const [settings, setSettings] = useState<MicrophoneSettings>({
+    enabled: true,
     ducking_level: 0.2,
     mic_amplifier: 1.0,
     push_to_talk: false,
@@ -140,8 +143,11 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
 
   // Restore default settings and persist immediately
   const resetToDefault = () => {
-    const defaults = { ducking_level: 0.2, mic_amplifier: 1.0, push_to_talk: false };
+    const defaults = { enabled: true, ducking_level: 0.2, mic_amplifier: 1.0, push_to_talk: false };
     setSettings(defaults);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('alom-mic-enabled-changed', { detail: true }));
+    }
     autoSave(defaults, true);
   };
 
@@ -166,12 +172,33 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
       <div className="flex-1 overflow-y-auto min-h-0 pb-20">
         
         {/* ─── Global Settings ─── */}
-        <SectionHeader 
-          title={dict.settingsMic.title} 
-          description={dict.settingsMic.description}
-        />
-        
-        <div className="p-4 space-y-5">
+        <div className="px-4 py-2 bg-studio-surface-2/50 border-y border-studio-border/50 flex items-center justify-between gap-3">
+          <div>
+            <h3 className="text-[10px] font-bold text-studio-text-dim uppercase tracking-wider">{dict.settingsMic.title}</h3>
+            <p className="text-[9px] text-studio-text-dim/60 mt-0.5">{dict.settingsMic.description}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !settings.enabled;
+              setSettings((prev) => ({ ...prev, enabled: next }));
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('alom-mic-enabled-changed', { detail: next }));
+              }
+              autoSave({ enabled: next }, true);
+            }}
+            data-testid="mic-master-toggle"
+            className={`px-3 py-1 rounded-lg text-xs font-bold uppercase tracking-wider transition-all shrink-0 ${
+              settings.enabled
+                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                : 'bg-studio-surface-2 text-studio-text-dim border border-studio-border'
+            }`}
+          >
+            {settings.enabled ? 'ON' : 'OFF'}
+          </button>
+        </div>
+
+        <div className={`p-4 space-y-5 transition-opacity ${!settings.enabled ? 'opacity-45 pointer-events-none' : ''}`}>
           
           {/* Music Ducking Level */}
           <div className="space-y-1.5">
@@ -384,32 +411,12 @@ export function MicrophonePanel({ onClose }: MicrophonePanelProps) {
       </div>
 
       {/* Footer Actions */}
-      <div className="shrink-0 p-3 bg-studio-surface border-t border-studio-border flex items-center justify-between gap-2">
-        <button
-          onClick={resetToDefault}
-          className="px-3 py-1.5 text-xs text-studio-text-dim hover:text-studio-text transition-colors"
-        >
-          {dict.settingsMic.defaultBtn}
-        </button>
-        <div className="flex justify-end gap-2">
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 text-xs text-studio-text-dim hover:text-studio-text transition-colors"
-          >
-            {dict.common.close}
-          </button>
-        <button
-          onClick={saveSettings}
-          disabled={saving}
-          className={`px-4 py-1.5 text-xs rounded transition-colors ${
-            saved
-              ? 'bg-green-500/20 text-green-400 border border-green-500/30'
-              : 'bg-studio-accent text-white hover:bg-studio-accent/90'
-          }`}
-        >
-          {saving ? dict.settingsMic.saving : saved ? dict.settingsMic.saved : dict.settingsMic.saveBtn}
-        </button>
-        </div>
+      <div className="shrink-0 px-3 pb-3 bg-studio-surface">
+        <SettingsSyncBar
+          saving={saving}
+          saved={saved}
+          onRestoreDefaults={resetToDefault}
+        />
       </div>
     </div>
   );

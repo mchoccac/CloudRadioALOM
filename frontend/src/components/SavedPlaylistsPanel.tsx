@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { SavedPlaylist, PlaylistTrack } from '@/lib/types';
 import { usePlaylists } from '@/lib/usePlaylists';
 import { useI18n } from '@/lib/I18nContext';
+import { useToast } from '@/lib/ToastContext';
 
 interface Props {
   onLoadToQueue: (playlistId: string) => void;
@@ -23,6 +24,7 @@ function formatTime(seconds: number): string {
 
 export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, refreshKey }: Props) {
   const { dict, t } = useI18n();
+  const { confirm } = useToast();
   const {
     playlists,
     loading,
@@ -73,7 +75,14 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
   };
 
   const handleDelete = async (id: string, name: string) => {
-    if (!confirm(t(dict.savedPlaylistsPanel.deleteConfirm, { name }))) return;
+    const confirmed = await confirm({
+      title: dict.savedPlaylistsPanel.deleteTitle,
+      message: t(dict.savedPlaylistsPanel.deleteConfirm, { name }),
+      confirmLabel: dict.common.delete,
+      cancelLabel: dict.common.cancel,
+      variant: 'danger',
+    });
+    if (!confirmed) return;
     await deletePlaylist(id);
     if (expandedId === id) setExpandedId(null);
   };

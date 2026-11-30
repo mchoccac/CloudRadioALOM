@@ -151,12 +151,14 @@ async def app():
         def icecast_client(self): return MagicMock()
 
     _mock_engine = _MockEngine()
-    _get_mock_engine = lambda: _mock_engine
+    _get_mock_engine = lambda station_id=1: _mock_engine
     engine_mod.get_engine = _get_mock_engine
     import app.api.routes as routes_mod
     import app.api.websocket as ws_mod
+    import app.api.stations as stations_mod
     routes_mod.get_engine = _get_mock_engine
     ws_mod.get_engine = _get_mock_engine
+    stations_mod.get_engine = _get_mock_engine
     return _app
 
 @pytest_asyncio.fixture(scope="session")

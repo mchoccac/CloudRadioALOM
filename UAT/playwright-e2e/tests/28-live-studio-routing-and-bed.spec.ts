@@ -42,13 +42,22 @@ test.describe('Phase 2 Live Studio: Mic Bed, Audio Routing (setSinkId) & Auto In
       await closeBtn.click();
     }
 
-    // 2. Crossfade Panel: Auto Intro settings
+    // 2. Crossfade Panel: Auto Intro settings (real-time auto-save)
     await openSettingsPanel(page, 'Crossfades...');
     const autoIntroSection = page.getByTestId('auto-intro-section');
     await expect(autoIntroSection).toBeVisible({ timeout: 10_000 });
 
-    await page.getByTestId('auto-intro-save-btn').click();
-    await expect(page.getByText(/Auto Intro settings saved|Ajustes de Auto Intro guardados/)).toBeVisible({ timeout: 5_000 });
+    const autoIntroCheckbox = autoIntroSection.locator('input[type="checkbox"]').first();
+    const wasAutoIntro = await autoIntroCheckbox.isChecked();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/settings/auto-intro') && r.request().method() === 'PUT' && r.status() === 200),
+      autoIntroCheckbox.setChecked(!wasAutoIntro),
+    ]);
+    // Restore original state
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/settings/auto-intro') && r.request().method() === 'PUT' && r.status() === 200),
+      autoIntroCheckbox.setChecked(wasAutoIntro),
+    ]);
 
     expect(serverErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

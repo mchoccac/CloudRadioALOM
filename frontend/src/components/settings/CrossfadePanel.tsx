@@ -1,15 +1,16 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useToast } from '../../lib/ToastContext';
 import { useI18n } from '../../lib/I18nContext';
-import { RequirePermission } from '../../lib/RequirePermission';
+import { SettingsSyncBar } from './SettingsSyncBar';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 // ─── Types ─────────────────────────────────────────────────────────────
 
 interface CrossfadeSettings {
+  enabled: boolean;
   fade_in_ms: number;
   fade_out_ms: number;
   mix_point_ms: number;
@@ -219,6 +220,7 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
   const { toast } = useToast();
   const { dict, t } = useI18n();
   const [settings, setSettings] = useState<CrossfadeSettings>({
+    enabled: true,
     fade_in_ms: 3000,
     fade_out_ms: 3000,
     mix_point_ms: 2500,
@@ -263,18 +265,31 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
     }
   }, []);
 
+  const loadedGlobalRef = useRef(false);
+  const loadedAutoIntroRef = useRef(false);
+  const loadedFileTypeRef = useRef(false);
+  const globalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoIntroTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fileTypeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
-    fetchData();
+    fetchData().finally(() => {
+      loadedGlobalRef.current = true;
+    });
     fetch(`${API_BASE}/api/settings/auto-intro`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d) setAutoIntro(d);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        loadedAutoIntroRef.current = true;
+      });
   }, [fetchData]);
 
   // Fetch file type details when selected
   useEffect(() => {
+    loadedFileTypeRef.current = false;
     if (!selectedFileTypeId) {
       setFileTypeOverrides({});
       return;
@@ -287,50 +302,116 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
         mix_point_ms: ft.mix_point_ms,
         override_previous_mix: ft.override_previous_mix,
       });
+      setTimeout(() => {
+        loadedFileTypeRef.current = true;
+      }, 0);
     }
   }, [selectedFileTypeId, fileTypes]);
 
-  // Save global settings
-  const handleSaveGlobal = async () => {
+  const persistGlobal = useCallback(async (next: CrossfadeSettings) => {
     setSaving(true);
     setSaved(false);
     try {
       const res = await fetch(`${API_BASE}/api/settings/crossfade`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settings),
+        body: JSON.stringify(next),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
+      setTimeout(() => setSaved(false), 1800);
     } catch (err) {
       console.error('[Crossfade] Failed to save settings:', err);
       toast({ type: 'error', message: dict.settingsCrossfade.saveError });
     } finally {
       setSaving(false);
     }
-  };
+  }, [dict.settingsCrossfade.saveError, toast]);
 
-  // Save file type overrides
-  const handleSaveFileType = async () => {
-    if (!selectedFileTypeId) return;
-    setSaving(true);
-    try {
-      const res = await fetch(`${API_BASE}/api/settings/file-types/${selectedFileTypeId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(fileTypeOverrides),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      // Refresh file types
-      fetchData();
-    } catch (err) {
-      console.error('[Crossfade] Failed to save file type:', err);
-      toast({ type: 'error', message: dict.settingsCrossfade.saveFileTypeError });
-    } finally {
-      setSaving(false);
-    }
-  };
+  useEffect(() => {
+    if (!loadedGlobalRef.current) return;
+    if (globalTimerRef.current) clearTimeout(globalTimerRef.current);
+    globalTimerRef.current = setTimeout(() => {
+      persistGlobal(settings);
+    }, 300);
+    return () => {
+      if (globalTimerRef.current) clearTimeout(globalTimerRef.current);
+    };
+  }, [settings, persistGlobal]);
+
+  useEffect(() => {
+    if (!loadedAutoIntroRef.current) return;
+    if (autoIntroTimerRef.current) clearTimeout(autoIntroTimerRef.current);
+    autoIntroTimerRef.current = setTimeout(async () => {
+      setSaving(true);
+      try {
+        const res = await fetch(`${API_BASE}/api/settings/auto-intro`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(autoIntro),
+        });
+        if (res.ok) {
+          setSaved(true);
+          setTimeout(() => setSaved(false), 1800);
+        }
+      } finally {
+        setSaving(false);
+      }
+    }, 300);
+    return () => {
+      if (autoIntroTimerRef.current) clearTimeout(autoIntroTimerRef.current);
+    };
+  }, [autoIntro]);
+
+  useEffect(() => {
+    if (!loadedFileTypeRef.current || !selectedFileTypeId) return;
+    if (fileTypeTimerRef.current) clearTimeout(fileTypeTimerRef.current);
+    fileTypeTimerRef.current = setTimeout(async () => {
+      setSaving(true);
+      try {
+        const res = await fetch(`${API_BASE}/api/settings/file-types/${selectedFileTypeId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(fileTypeOverrides),
+        });
+        if (res.ok) {
+          setSaved(true);
+          setTimeout(() => setSaved(false), 1800);
+        }
+      } finally {
+        setSaving(false);
+      }
+    }, 300);
+    return () => {
+      if (fileTypeTimerRef.current) clearTimeout(fileTypeTimerRef.current);
+    };
+  }, [fileTypeOverrides, selectedFileTypeId]);
+
+  const handleRestoreDefaults = useCallback(async () => {
+    const defaultGlobal: CrossfadeSettings = {
+      enabled: true,
+      fade_in_ms: 3000,
+      fade_out_ms: 3000,
+      mix_point_ms: 2500,
+      trigger_mix_at_db: -14.0,
+      start_fade_out_on_mix: true,
+    };
+    const defaultAutoIntro = {
+      enabled: false,
+      sweeper_category: 'Jingle',
+      duck_volume: 0.35,
+      min_intro_ms: 3000,
+      safety_margin_ms: 200,
+    };
+    setSettings(defaultGlobal);
+    setAutoIntro(defaultAutoIntro);
+    await persistGlobal(defaultGlobal);
+    await fetch(`${API_BASE}/api/settings/auto-intro`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(defaultAutoIntro),
+    });
+  }, [persistGlobal]);
 
   if (loading) {
     return (
@@ -345,12 +426,26 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
   return (
     <div className="text-studio-text">
       {/* ─── Global Crossfade Settings ─── */}
-      <SectionHeader
-        title={dict.settingsCrossfade.title}
-        description={dict.settingsCrossfade.description}
-      />
+      <div className="px-4 py-2 bg-studio-surface-2/50 border-y border-studio-border/50 flex items-center justify-between gap-3">
+        <div>
+          <h3 className="text-[10px] font-bold text-studio-text-dim uppercase tracking-wider">{dict.settingsCrossfade.title}</h3>
+          <p className="text-[9px] text-studio-text-dim/60 mt-0.5">{dict.settingsCrossfade.description}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setSettings((s) => ({ ...s, enabled: !s.enabled }))}
+          data-testid="crossfade-master-toggle"
+          className={`px-3 py-1 rounded-lg text-xs font-bold uppercase tracking-wider transition-all shrink-0 ${
+            settings.enabled
+              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+              : 'bg-studio-surface-2 text-studio-text-dim border border-studio-border'
+          }`}
+        >
+          {settings.enabled ? 'ON' : 'OFF'}
+        </button>
+      </div>
 
-      <div className="p-4 space-y-5">
+      <div className={`p-4 space-y-5 transition-opacity ${!settings.enabled ? 'opacity-45 pointer-events-none' : ''}`}>
         {/* Fade In */}
         <SliderField
           label={dict.settingsCrossfade.fadeIn}
@@ -416,18 +511,6 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
           onChange={(v) => setSettings((s) => ({ ...s, start_fade_out_on_mix: v }))}
           tooltip={dict.settingsCrossfade.startFadeOutOnMixTip}
         />
-
-        {/* Save button */}
-        <button
-          onClick={handleSaveGlobal}
-          disabled={saving}
-          className="w-full px-4 py-2 text-xs font-medium rounded
-                     bg-studio-accent text-white hover:bg-studio-accent-hover
-                     disabled:opacity-40 disabled:cursor-not-allowed
-                     transition-colors"
-        >
-          {saving ? dict.settingsCrossfade.saving : saved ? dict.settingsCrossfade.saved : dict.settingsCrossfade.saveGlobal}
-        </button>
       </div>
 
       {/* ─── File Type Overrides ─── */}
@@ -503,17 +586,6 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
               onChange={(v) => setFileTypeOverrides((s) => ({ ...s, override_previous_mix: v }))}
               tooltip={dict.settingsCrossfade.overridePrevMixTip}
             />
-
-            <button
-              onClick={handleSaveFileType}
-              disabled={saving}
-              className="w-full px-4 py-2 text-xs font-medium rounded
-                         bg-studio-accent/20 text-studio-accent border border-studio-accent/30
-                         hover:bg-studio-accent/30 disabled:opacity-40 disabled:cursor-not-allowed
-                         transition-colors"
-            >
-              {saving ? dict.settingsCrossfade.saving : t(dict.settingsCrossfade.saveOverrides, { name: selectedFileType.name })}
-            </button>
           </div>
         )}
       </div>
@@ -576,25 +648,6 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
             />
           </div>
         </div>
-        <RequirePermission permission="edit_settings" disableInstead>
-          <button
-            type="button"
-            data-testid="auto-intro-save-btn"
-            onClick={async () => {
-              const res = await fetch(`${API_BASE}/api/settings/auto-intro`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(autoIntro),
-              });
-              if (res.ok) {
-                toast({ type: 'success', message: dict.settingsCrossfade.autoIntroSaved });
-              }
-            }}
-            className="px-4 py-1.5 text-xs font-medium rounded bg-studio-accent text-white hover:bg-studio-accent/90"
-          >
-            {dict.settingsCrossfade.autoIntroSave}
-          </button>
-        </RequirePermission>
       </div>
 
       {/* ─── Info Section ─── */}
@@ -611,6 +664,12 @@ export function CrossfadePanel({ onClose }: CrossfadePanelProps) {
           {dict.settingsCrossfade.aboutDetailBefore} <strong className="text-studio-text-dim">{dict.settingsCrossfade.aboutDetailTrigger}</strong> {dict.settingsCrossfade.aboutDetailMid}{' '}
           <strong className="text-studio-text-dim">{dict.settingsCrossfade.aboutDetailMixPoint}</strong> {dict.settingsCrossfade.aboutDetailAfter}
         </p>
+
+        <SettingsSyncBar
+          saving={saving}
+          saved={saved}
+          onRestoreDefaults={handleRestoreDefaults}
+        />
       </div>
     </div>
   );

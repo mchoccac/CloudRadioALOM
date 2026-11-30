@@ -3,13 +3,14 @@
 import { useSettings, WaveformStyle } from '@/lib/SettingsContext';
 import { useI18n } from '@/lib/I18nContext';
 import { Activity, Square, Minus, Check } from 'lucide-react';
+import { SettingsSyncBar } from './SettingsSyncBar';
 
 interface Props {
-  onClose: () => void;
+  onClose?: () => void;
 }
 
-export function WaveformSettingsPanel({ onClose }: Props) {
-  const { waveformStyle, setWaveformStyle } = useSettings();
+export function WaveformSettingsPanel({}: Props) {
+  const { waveformEnabled, setWaveformEnabled, waveformStyle, setWaveformStyle, setVuMeterStyle } = useSettings();
   const { dict } = useI18n();
 
   const styleOptions: { id: WaveformStyle; label: string; icon: React.ReactNode; description: string }[] = [
@@ -65,14 +66,28 @@ export function WaveformSettingsPanel({ onClose }: Props) {
 
   return (
     <div className="p-4 space-y-4">
-      <div className="space-y-1">
-        <h3 className="text-sm font-semibold text-studio-text">{dict.settingsWaveform.title}</h3>
-        <p className="text-xs text-studio-text-dim">
-          {dict.settingsWaveform.subtitle}
-        </p>
+      <div className="flex items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h3 className="text-sm font-semibold text-studio-text">{dict.settingsWaveform.title}</h3>
+          <p className="text-xs text-studio-text-dim">
+            {dict.settingsWaveform.subtitle}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setWaveformEnabled(!waveformEnabled)}
+          data-testid="waveform-master-toggle"
+          className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all shrink-0 ${
+            waveformEnabled
+              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+              : 'bg-studio-surface-2 text-studio-text-dim border border-studio-border'
+          }`}
+        >
+          {waveformEnabled ? 'ON' : 'OFF'}
+        </button>
       </div>
 
-      <div className="space-y-2 mt-4 max-h-[60vh] overflow-y-auto pr-2 custom-scrollbar">
+      <div className={`space-y-2 mt-4 max-h-[60vh] overflow-y-auto pr-2 custom-scrollbar transition-opacity ${!waveformEnabled ? 'opacity-45 pointer-events-none' : ''}`}>
         {styleOptions.map((option) => (
           <button
             key={option.id}
@@ -103,14 +118,14 @@ export function WaveformSettingsPanel({ onClose }: Props) {
         ))}
       </div>
       
-      <div className="pt-4 flex justify-end border-t border-studio-border mt-4">
-        <button
-          onClick={onClose}
-          className="px-6 py-2 text-sm font-semibold bg-studio-surface-2 hover:bg-studio-surface-3 rounded-lg text-studio-text transition-all shadow-md"
-        >
-          {dict.common.close}
-        </button>
-      </div>
+      <SettingsSyncBar
+        saved={true}
+        onRestoreDefaults={() => {
+          setWaveformEnabled(true);
+          setWaveformStyle('neon_stems');
+          setVuMeterStyle('digital_led');
+        }}
+      />
     </div>
   );
 }

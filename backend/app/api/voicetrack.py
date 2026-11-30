@@ -177,9 +177,11 @@ async def purge_voice_track(vt_id: str, db: AsyncSession) -> bool:
                 engine.save_local_queue()
 
     # 2. Clear from Redis queue
+    from app.services.redis_queue import queue_key
+    qkey = queue_key(getattr(vt, "station_id", 1) or 1)
     redis = get_redis()
     if redis:
-        raw_items = await redis.lrange("radio_queue", 0, -1)
+        raw_items = await redis.lrange(qkey, 0, -1)
         if raw_items:
             updated_items = []
             changed = False
@@ -196,9 +198,9 @@ async def purge_voice_track(vt_id: str, db: AsyncSession) -> bool:
                 updated_items.append(json.dumps(data))
             if changed:
                 async with redis.pipeline(transaction=True) as pipe:
-                    pipe.delete("radio_queue")
+                    pipe.delete(qkey)
                     if updated_items:
-                        pipe.rpush("radio_queue", *updated_items)
+                        pipe.rpush(qkey, *updated_items)
                     await pipe.execute()
 
     # 3. Clear references in PostgreSQL playlist_tracks & queue_items

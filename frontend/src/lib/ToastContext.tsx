@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
 
 export type ToastType = 'info' | 'success' | 'warning' | 'error';
 
@@ -11,13 +11,26 @@ export interface ToastOptions {
   durationMs?: number;
 }
 
+export interface ConfirmOptions {
+  title?: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  variant?: 'danger' | 'default';
+}
+
 interface ToastItem extends ToastOptions {
   id: number;
   type: ToastType;
 }
 
+interface PendingConfirm extends ConfirmOptions {
+  resolve: (value: boolean) => void;
+}
+
 interface ToastContextType {
   toast: (opts: ToastOptions | string) => void;
+  confirm: (opts: ConfirmOptions) => Promise<boolean>;
 }
 
 const ToastContext = createContext<ToastContextType | undefined>(undefined);
@@ -26,9 +39,32 @@ let nextToastId = 1;
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const confirmQueueRef = useRef<PendingConfirm[]>([]);
 
   const dismiss = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const confirm = useCallback((opts: ConfirmOptions): Promise<boolean> => {
+    return new Promise((resolve) => {
+      const item: PendingConfirm = { ...opts, resolve };
+      setPendingConfirm((current) => {
+        if (!current) return item;
+        confirmQueueRef.current.push(item);
+        return current;
+      });
+    });
+  }, []);
+
+  const resolveConfirm = useCallback((value: boolean) => {
+    setPendingConfirm((current) => {
+      if (current) {
+        current.resolve(value);
+      }
+      const next = confirmQueueRef.current.shift() || null;
+      return next;
+    });
   }, []);
 
   const toast = useCallback((opts: ToastOptions | string) => {
@@ -73,8 +109,51 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <ToastContext.Provider value={{ toast }}>
+    <ToastContext.Provider value={{ toast, confirm }}>
       {children}
+      {pendingConfirm && (
+        <div
+          data-testid="confirm-dialog"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[10001] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onClick={() => resolveConfirm(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl border border-studio-border bg-studio-surface shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {pendingConfirm.title && (
+              <h3 className="text-sm font-bold text-studio-text">{pendingConfirm.title}</h3>
+            )}
+            <p className="text-xs text-studio-text-dim whitespace-pre-line leading-relaxed">
+              {pendingConfirm.message}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="confirm-dialog-cancel"
+                onClick={() => resolveConfirm(false)}
+                className="px-3 py-1.5 rounded-lg border border-studio-border bg-studio-surface-2 hover:bg-studio-surface text-xs font-medium text-studio-text-dim hover:text-studio-text transition-colors"
+              >
+                {pendingConfirm.cancelLabel || 'Cancel'}
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-dialog-confirm"
+                onClick={() => resolveConfirm(true)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  pendingConfirm.variant === 'danger'
+                    ? 'bg-red-500 hover:bg-red-600 text-white'
+                    : 'bg-studio-accent hover:bg-studio-accent/90 text-white'
+                }`}
+              >
+                {pendingConfirm.confirmLabel || 'Confirm'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <div
         data-testid="toast-container"
         className="fixed bottom-4 right-4 z-[10000] flex flex-col gap-2 max-w-md pointer-events-none"
@@ -113,6 +192,7 @@ export function useToast() {
         const msg = typeof opts === 'string' ? opts : opts.message;
         console.warn('[Toast]', msg);
       },
+      confirm: async (_opts: ConfirmOptions) => false,
     };
   }
   return ctx;

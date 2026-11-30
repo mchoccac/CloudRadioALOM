@@ -29,6 +29,8 @@ from app.api.ads import router as ads_router
 from app.api.metadata import router as metadata_router
 from app.api.metrics import router as metrics_router
 from app.api.broadcast_pro import router as broadcast_pro_router
+from app.api.webrtc import router as webrtc_router
+from app.api.stations import router as stations_router
 from app.api.websocket import websocket_endpoint, mic_websocket_endpoint, audio_websocket_endpoint
 
 from app.scheduler.scheduler import get_scheduler
@@ -56,12 +58,12 @@ async def lifespan(app: FastAPI):
     logger.info(f"WebSocket broadcast interval: {settings.ws_broadcast_interval_ms}ms")
     logger.info("=" * 50)
     
-    # Auto-DJ Worker Loop
+    # Auto-DJ Worker Loop (multi-station aware)
     async def auto_dj_worker_loop():
         from app.services.playlist_generator import generator
-        from app.services.redis_queue import add_to_queue
+        from app.services.redis_queue import add_to_queue, queue_key, autodj_enabled_key, autodj_min_queue_key
+        from app.engine.engine_registry import get_engine_registry
         from app.redis_client import get_redis
-        from sqlalchemy.ext.asyncio import AsyncSession
         import asyncio
         
         logger.info("Auto-DJ worker started.")
@@ -69,24 +71,26 @@ async def lifespan(app: FastAPI):
             try:
                 redis = get_redis()
                 if redis:
-                    enabled = await redis.get("auto_dj_enabled")
-                    is_enabled = enabled == "1" if enabled else False
-                    
-                    if is_enabled:
-                        min_queue = await redis.get("auto_dj_min_queue")
-                        min_queue = int(min_queue) if min_queue else 3
-                        
-                        queue_len = await redis.llen("radio_queue")
-                        if queue_len < min_queue:
-                            logger.info(f"Auto-DJ: Queue length ({queue_len}) < min ({min_queue}). Generating tracks...")
-                            async with get_session_sync()() as session:
-                                tracks_needed = min_queue - queue_len
-                                for _ in range(tracks_needed):
-                                    track = await generator.get_next_track(session)
-                                    if track:
-                                        await add_to_queue(track.filepath if hasattr(track, 'filepath') else f"{track.artist} - {track.title}.mp3") # We need the actual filename
-                                await session.commit()
-                                await generator.save_settings()
+                    for sid in get_engine_registry().list_active_station_ids():
+                        enabled = await redis.get(autodj_enabled_key(sid))
+                        is_enabled = enabled == "1" if enabled else False
+                        if is_enabled:
+                            min_queue = await redis.get(autodj_min_queue_key(sid))
+                            min_queue = int(min_queue) if min_queue else 3
+                            queue_len = await redis.llen(queue_key(sid))
+                            if queue_len < min_queue:
+                                logger.info(f"Auto-DJ [station={sid}]: Queue length ({queue_len}) < min ({min_queue}). Generating tracks...")
+                                async with get_session_sync()() as session:
+                                    tracks_needed = min_queue - queue_len
+                                    for _ in range(tracks_needed):
+                                        track = await generator.get_next_track(session)
+                                        if track:
+                                            await add_to_queue(
+                                                track.filepath if hasattr(track, 'filepath') else f"{track.artist} - {track.title}.mp3",
+                                                station_id=sid,
+                                            )
+                                    await session.commit()
+                                    await generator.save_settings()
             except Exception as e:
                 logger.error(f"Auto-DJ Worker error: {e}")
             await asyncio.sleep(2)
@@ -94,6 +98,21 @@ async def lifespan(app: FastAPI):
     # Initialize DB and Redis BEFORE starting background workers
     await init_db()
     await init_redis()
+    from app.services.redis_queue import migrate_legacy_redis_keys
+    await migrate_legacy_redis_keys()
+
+    # Initialize EngineRegistry for all active stations
+    from app.engine.engine_registry import get_engine_registry
+    from app.models.models import StationDB
+    from sqlalchemy import select as _select
+    async with get_session_sync()() as _st_sess:
+        _st_res = await _st_sess.execute(_select(StationDB).where(StationDB.is_active == True))
+        _active_stations = _st_res.scalars().all()
+    if not _active_stations:
+        await get_engine_registry().start_station(1, slug="default")
+    else:
+        for _st in _active_stations:
+            await get_engine_registry().start_station(_st.id, slug=_st.slug)
 
     import asyncio
     worker_task = asyncio.create_task(auto_dj_worker_loop())
@@ -195,17 +214,18 @@ async def lifespan(app: FastAPI):
             engine.set_silence_settings(silence_settings.model_dump())
             logger.info("Loaded silence detector settings from database into engine")
             
-            crossfade_settings = await get_crossfade_settings(session)
+            crossfade_settings = await get_crossfade_settings(session, station_id=1)
             engine.set_crossfade_settings(
                 fade_in_ms=crossfade_settings.fade_in_ms,
                 fade_out_ms=crossfade_settings.fade_out_ms,
                 mix_point_ms=crossfade_settings.mix_point_ms,
                 trigger_mix_at_db=crossfade_settings.trigger_mix_at_db,
                 start_fade_out_on_mix=crossfade_settings.start_fade_out_on_mix,
+                enabled=crossfade_settings.enabled,
             )
             logger.info("Loaded crossfade settings from database into engine")
             
-            mic_settings = await get_mic_settings(session)
+            mic_settings = await get_mic_settings(session, station_id=1)
             engine.update_mic_settings(mic_settings.model_dump())
             logger.info("Loaded microphone settings from database into engine")
 
@@ -242,7 +262,9 @@ async def lifespan(app: FastAPI):
                         "enabled": enc.enabled,
                     })
 
-                hls_res = await session.execute(select(AppSetting).where(AppSetting.key == "hls_config"))
+                hls_res = await session.execute(
+                    select(AppSetting).where(AppSetting.station_id == 1, AppSetting.key == "hls_config")
+                )
                 hls_setting = hls_res.scalar_one_or_none()
                 if hls_setting and hls_setting.value:
                     get_hls_streamer().update_settings(_json.loads(hls_setting.value))
@@ -360,6 +382,13 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
 
+    # Stop WebRTC Mic peers cleanly
+    try:
+        from app.services.webrtc_mic import get_webrtc_mic_manager
+        await get_webrtc_mic_manager().close_all()
+    except Exception as e:
+        logger.error(f"Error stopping WebRTC mic peers: {e}")
+
     # Stop Multi-Encoder and HLS workers cleanly
     try:
         from app.services.encoder_manager import get_encoder_manager
@@ -411,12 +440,8 @@ async def lifespan(app: FastAPI):
         logger.error(f"Error stopping RSS Fetcher worker: {e}")
 
     await close_redis()
-    await scheduler.stop()
-
-    # Cleanup engine
-    from app.engine.radio_engine import get_engine
-    engine = get_engine()
-    engine.cleanup()
+    from app.engine.engine_registry import get_engine_registry
+    await get_engine_registry().shutdown_all()
 
     logger.info("Cloud Radio ALOM shutdown complete")
 
@@ -470,6 +495,8 @@ app.include_router(rss_router)
 app.include_router(ads_router)
 app.include_router(metadata_router)
 app.include_router(metrics_router)
+app.include_router(webrtc_router)
+app.include_router(stations_router)
 
 # WebSocket endpoints
 app.add_websocket_route("/ws/status", websocket_endpoint)

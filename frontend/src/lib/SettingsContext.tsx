@@ -8,6 +8,8 @@ export type StudioTheme = 'dark' | 'light';
 export type StudioLanguage = 'es' | 'en';
 
 interface SettingsContextType {
+  waveformEnabled: boolean;
+  setWaveformEnabled: (enabled: boolean) => void;
   waveformStyle: WaveformStyle;
   setWaveformStyle: (style: WaveformStyle) => void;
   vuMeterStyle: VuMeterStyle;
@@ -29,6 +31,7 @@ const SettingsContext = createContext<SettingsContextType | undefined>(undefined
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 export function SettingsProvider({ children }: { children: React.ReactNode }) {
+  const [waveformEnabled, setWaveformEnabled] = useState<boolean>(true);
   const [waveformStyle, setWaveformStyle] = useState<WaveformStyle>('neon_stems');
   const [vuMeterStyle, setVuMeterStyle] = useState<VuMeterStyle>('digital_led');
   const [theme, setThemeState] = useState<StudioTheme>('dark');
@@ -99,6 +102,9 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     fetch(`${API_BASE}/api/settings/ui`)
       .then(res => res.json())
       .then(data => {
+        if (typeof data.waveform_enabled === 'boolean') {
+          setWaveformEnabled(data.waveform_enabled);
+        }
         if (data.waveform_style && ['premium_solid', 'mirrored_bars', 'neon_stems', 'fluid_gradient', 'isometric_3d', 'bars', 'solid', 'line'].includes(data.waveform_style)) {
           setWaveformStyle(data.waveform_style as WaveformStyle);
         }
@@ -129,6 +135,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          waveform_enabled: waveformEnabled,
           waveform_style: waveformStyle,
           vu_meter_style: vuMeterStyle,
           theme,
@@ -137,11 +144,13 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         }),
       }).catch(() => {});
     }
-  }, [waveformStyle, vuMeterStyle, theme, language, tourCompleted, isLoaded]);
+  }, [waveformEnabled, waveformStyle, vuMeterStyle, theme, language, tourCompleted, isLoaded]);
 
   return (
     <SettingsContext.Provider
       value={{
+        waveformEnabled,
+        setWaveformEnabled,
         waveformStyle,
         setWaveformStyle,
         vuMeterStyle,

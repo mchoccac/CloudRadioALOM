@@ -668,10 +668,11 @@ class RadioScheduler:
 
             elif event.action in ("enable_autodj", "disable_autodj"):
                 from app.redis_client import get_redis
+                from app.services.redis_queue import autodj_enabled_key
                 async_redis = get_redis()
                 if async_redis:
                     val = "1" if event.action == "enable_autodj" else "0"
-                    await async_redis.set("auto_dj_enabled", val)
+                    await async_redis.set(autodj_enabled_key(1), val)
                     logger.info(f"Scheduler executed {event.action}: auto_dj_enabled={val}")
 
             elif event.action == "start_relay":
@@ -729,13 +730,12 @@ class RadioScheduler:
                     event._repeat_remaining = event.repeat_count  # Reset for next cycle
 
 
-# Singleton
-_scheduler_instance: Optional[RadioScheduler] = None
+# Per-station scheduler registry
+_schedulers: dict[int, RadioScheduler] = {}
 
 
-def get_scheduler() -> RadioScheduler:
-    """Get or create the singleton scheduler instance."""
-    global _scheduler_instance
-    if _scheduler_instance is None:
-        _scheduler_instance = RadioScheduler()
-    return _scheduler_instance
+def get_scheduler(station_id: int = 1) -> RadioScheduler:
+    """Get or create the RadioScheduler instance for a given station_id."""
+    if station_id not in _schedulers:
+        _schedulers[station_id] = RadioScheduler()
+    return _schedulers[station_id]

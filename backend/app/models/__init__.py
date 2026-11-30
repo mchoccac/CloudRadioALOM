@@ -2,6 +2,8 @@
 
 # Import all models so SQLAlchemy's metadata.create_all() picks them up
 from app.models.models import (
+    StationDB,
+    UserStationDB,
     MusicTrack,
     TrackTag,
     FileType,

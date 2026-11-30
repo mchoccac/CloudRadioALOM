@@ -3,6 +3,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useAuth } from '../lib/AuthContext';
 import { useI18n } from '../lib/I18nContext';
+import { useWebRTCMic } from '../hooks/useWebRTCMic';
 
 import type { WsMessage } from '../lib/types';
 
@@ -27,8 +28,12 @@ interface Props {
 export function MicrophoneButton({ send }: Props) {
   const { hasPermission, authenticated } = useAuth();
   const { dict } = useI18n();
+  const { startWebRTCMic, stopWebRTCMic } = useWebRTCMic();
   const [active, setActive] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [transportMode, setTransportMode] = useState<'webrtc' | 'ws' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const pttCancelledRef = useRef(false);
   const micWsRef = useRef<WebSocket | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -37,11 +42,12 @@ export function MicrophoneButton({ send }: Props) {
   const processorUrlRef = useRef<string | null>(null);
   
   const [pushToTalk, setPushToTalk] = useState(false);
+  const [micModuleEnabled, setMicModuleEnabled] = useState(true);
 
   // Check if user has permission to use mic
   const canUseMic = !authenticated || hasPermission('use_mic');
 
-  // Fetch settings to determine push-to-talk
+  // Fetch settings to determine push-to-talk and master mic enabled state
   useEffect(() => {
     const fetchSettings = async () => {
       try {
@@ -49,13 +55,20 @@ export function MicrophoneButton({ send }: Props) {
         const res = await fetch(`${apiBase}/api/settings/mic`);
         if (res.ok) {
           const data = await res.json();
-          setPushToTalk(data.push_to_talk);
+          setPushToTalk(Boolean(data.push_to_talk));
+          setMicModuleEnabled(data.enabled !== false);
         }
       } catch (err) {
         console.error('Failed to fetch mic settings:', err);
       }
     };
     fetchSettings();
+    const onMicEnabledChanged = (e: Event) => {
+      const enabled = Boolean((e as CustomEvent).detail);
+      setMicModuleEnabled(enabled);
+    };
+    window.addEventListener('alom-mic-enabled-changed', onMicEnabledChanged);
+    return () => window.removeEventListener('alom-mic-enabled-changed', onMicEnabledChanged);
   }, []);
 
   // Cleanup on unmount
@@ -97,15 +110,53 @@ export function MicrophoneButton({ send }: Props) {
       micWsRef.current.close();
       micWsRef.current = null;
     }
-  }, []);
+
+    // Close WebRTC peer session if active
+    stopWebRTCMic().catch(() => {});
+    setTransportMode(null);
+  }, [stopWebRTCMic]);
 
   const startMicCapture = useCallback(async () => {
+    if (connecting) return;
+    pttCancelledRef.current = false;
+    setConnecting(true);
+    setError(null);
     try {
-      // Determine WebSocket URL for mic with JWT token if available
+      // Get user media (mic) first so both WebRTC and WS can share the same capture
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          sampleRate: 44100,
+          sampleSize: 16,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        }
+      });
+      mediaStreamRef.current = stream;
+
+      // 1. Try ultra-low-latency WebRTC transport first
+      const stationId = parseInt(localStorage.getItem('alom_station_id') || '1', 10) || 1;
+      const webrtcOk = await startWebRTCMic(stream, stationId);
+      if (pttCancelledRef.current) {
+        stopMicCapture();
+        return;
+      }
+      if (webrtcOk) {
+        send({ action: 'mic_on' });
+        setTransportMode('webrtc');
+        setActive(true);
+        setError(null);
+        return;
+      }
+
+      // 2. Transparent fallback to /ws/mic (PCM S16LE)
       const token = localStorage.getItem('alom_access_token');
       const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
       const WS_BASE = API_BASE.replace(/^http/, 'ws');
-      const micWsUrl = token ? `${WS_BASE}/ws/mic?token=${token}` : `${WS_BASE}/ws/mic`;
+      const micWsUrl = token
+        ? `${WS_BASE}/ws/mic?token=${token}&station_id=${stationId}`
+        : `${WS_BASE}/ws/mic?station_id=${stationId}`;
 
       // Open dedicated WebSocket for mic audio
       const micWs = new WebSocket(micWsUrl);
@@ -118,18 +169,6 @@ export function MicrophoneButton({ send }: Props) {
         // Timeout after 5 seconds
         setTimeout(() => reject(new Error('Mic WebSocket connection timeout')), 5000);
       });
-
-      // Get user media (mic)
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          sampleRate: 44100,
-          sampleSize: 16,
-          echoCancellation: true,
-          noiseSuppression: true,
-        }
-      });
-      mediaStreamRef.current = stream;
 
       // Activate mic on server before streaming PCM so initial words are not dropped
       send({ action: 'mic_on' });
@@ -206,6 +245,7 @@ export function MicrophoneButton({ send }: Props) {
         processor.connect(audioContext.destination);
       }
 
+      setTransportMode('ws');
       setActive(true);
       setError(null);
 
@@ -214,8 +254,10 @@ export function MicrophoneButton({ send }: Props) {
       setError(err instanceof Error ? err.message : 'Failed to access microphone');
       stopMicCapture();
       setActive(false);
+    } finally {
+      setConnecting(false);
     }
-  }, [send, stopMicCapture]);
+  }, [connecting, send, startWebRTCMic, stopMicCapture]);
 
   const handleToggle = useCallback(() => {
     if (active) {
@@ -239,20 +281,31 @@ export function MicrophoneButton({ send }: Props) {
     <div className="flex items-center gap-2">
       {/* Toggle switch container */}
       <button
+        disabled={connecting || !micModuleEnabled}
         onClick={pushToTalk ? undefined : handleToggle}
-        onMouseDown={pushToTalk ? () => { if (!active) startMicCapture(); } : undefined}
-        onMouseUp={pushToTalk ? () => { if (active) { stopMicCapture(); setActive(false); setError(null); send({ action: 'mic_off' }); } } : undefined}
-        onMouseLeave={pushToTalk ? () => { if (active) { stopMicCapture(); setActive(false); setError(null); send({ action: 'mic_off' }); } } : undefined}
+        onMouseDown={pushToTalk ? () => { if (!active && !connecting && micModuleEnabled) startMicCapture(); } : undefined}
+        onMouseUp={pushToTalk ? () => { pttCancelledRef.current = true; if (active) { stopMicCapture(); setActive(false); setError(null); send({ action: 'mic_off' }); } } : undefined}
+        onMouseLeave={pushToTalk ? () => { pttCancelledRef.current = true; if (active) { stopMicCapture(); setActive(false); setError(null); send({ action: 'mic_off' }); } } : undefined}
         className={`
           relative flex items-center gap-2 px-4 py-2 rounded-lg font-bold text-sm
           select-none transition-all duration-200
           ${
-            active
+            !micModuleEnabled
+              ? 'bg-studio-surface-2/50 text-studio-text-dim/40 border border-studio-border/50 cursor-not-allowed'
+              : active
               ? 'bg-studio-danger text-white shadow-lg shadow-studio-danger/40'
-              : 'bg-studio-surface-2 text-studio-text-dim border border-studio-border hover:bg-studio-surface-3 hover:text-studio-text'
+              : connecting
+                ? 'bg-studio-surface-3 text-studio-accent border border-studio-accent/50 cursor-wait animate-pulse'
+                : 'bg-studio-surface-2 text-studio-text-dim border border-studio-border hover:bg-studio-surface-3 hover:text-studio-text'
           }
         `}
-        title={active ? dict.nowPlaying.micDeactivateTitle : dict.nowPlaying.micActivateTitle}
+        title={
+          connecting
+            ? dict.nowPlaying.connecting
+            : active
+              ? dict.nowPlaying.micDeactivateTitle
+              : dict.nowPlaying.micActivateTitle
+        }
       >
         {/* Mic icon */}
         <svg
@@ -271,7 +324,7 @@ export function MicrophoneButton({ send }: Props) {
           <line x1="8" y1="23" x2="16" y2="23" />
         </svg>
 
-        <span>{active ? dict.nowPlaying.micOnAir : dict.nowPlaying.mic}</span>
+        <span>{connecting ? dict.nowPlaying.connecting : active ? dict.nowPlaying.micOnAir : dict.nowPlaying.mic}</span>
 
         {/* Toggle slider indicator */}
         <span
@@ -285,11 +338,32 @@ export function MicrophoneButton({ send }: Props) {
         </span>
       </button>
 
-      {/* ON AIR label */}
+      {/* ON AIR label + Transport badge */}
       {active && (
-        <span className="text-[10px] font-bold text-studio-danger uppercase tracking-widest animate-pulse">
-          🔴 ON AIR
-        </span>
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] font-bold text-studio-danger uppercase tracking-widest animate-pulse">
+            🔴 ON AIR
+          </span>
+          {transportMode && (
+            <span
+              data-testid="mic-transport-badge"
+              title={
+                transportMode === 'webrtc'
+                  ? dict.nowPlaying.micWebRtcTitle
+                  : dict.nowPlaying.micWsTitle
+              }
+              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold tracking-tight ${
+                transportMode === 'webrtc'
+                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                  : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+              }`}
+            >
+              {transportMode === 'webrtc'
+                ? dict.nowPlaying.micWebRtcBadge
+                : dict.nowPlaying.micWsBadge}
+            </span>
+          )}
+        </div>
       )}
 
       {/* Error message */}

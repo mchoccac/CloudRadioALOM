@@ -7,11 +7,19 @@ from fastapi.responses import FileResponse
 from typing import List, Dict, Any
 from pydantic import BaseModel
 
-from app.auth.deps import get_current_user, require_permission, PERM_MANAGE_SCHEDULER
+from app.auth.deps import get_current_user, get_current_station_id, require_permission, PERM_MANAGE_SCHEDULER
+from app.services.redis_queue import (
+    autodj_enabled_key,
+    autodj_min_queue_key,
+    autodj_clock_key,
+    autodj_clock_index_key,
+    autodj_sep_key,
+    queue_key,
+)
 from app.redis_client import get_redis
 from app.config import settings
 from app.database import get_session
-from app.models.models import TeaserDB, FormatClock
+from app.models.models import TeaserDB, FormatClock, AppSetting
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +27,51 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auto-dj", tags=["Auto DJ"])
+
+_AUTODJ_DEFAULTS = {
+    "auto_dj_enabled": "false",
+    "auto_dj_clock": "A,B,A,C",
+    "auto_dj_min_queue": "3",
+    "auto_dj_artist_sep_min": "30",
+    "auto_dj_title_sep_min": "120",
+    "auto_dj_genre_sep_min": "15",
+    "auto_dj_bpm_sep_min": "0",
+    "auto_dj_bpm_tolerance": "10.0",
+}
+
+
+async def _persist_autodj_to_db(session: AsyncSession, station_id: int, values: Dict[str, str]) -> None:
+    """Persist Auto-DJ settings to PostgreSQL AppSetting table scoped by station_id."""
+    for key, val in values.items():
+        res = await session.execute(
+            select(AppSetting).where(AppSetting.station_id == station_id, AppSetting.key == key)
+        )
+        row = res.scalar_one_or_none()
+        if row:
+            row.value = val
+        else:
+            session.add(AppSetting(station_id=station_id, key=key, value=val, description="Auto-DJ setting"))
+    await session.commit()
+
+
+async def _load_autodj_from_db(session: AsyncSession, station_id: int) -> Dict[str, str]:
+    """Load Auto-DJ settings from PostgreSQL AppSetting with defaults."""
+    res = await session.execute(
+        select(AppSetting).where(
+            AppSetting.station_id == station_id,
+            AppSetting.key.in_(list(_AUTODJ_DEFAULTS.keys())),
+        )
+    )
+    rows = {r.key: r.value for r in res.scalars().all()}
+    return {k: rows.get(k, default) for k, default in _AUTODJ_DEFAULTS.items()}
+
+
+async def _decode_redis(val, default: str) -> str:
+    if val is None:
+        return default
+    if isinstance(val, (bytes, bytearray)):
+        return val.decode()
+    return str(val)
 
 class AutoDJSettings(BaseModel):
     enabled: bool
@@ -40,36 +93,48 @@ class FormatClockCreate(BaseModel):
 
 
 @router.get("/status", response_model=Dict[str, Any], dependencies=[Depends(get_current_user)])
-async def get_auto_dj_status():
-    """Get the current status and settings of the Auto-DJ."""
+async def get_auto_dj_status(
+    station_id: int = Depends(get_current_station_id),
+    session: AsyncSession = Depends(get_session),
+):
+    """Get the current status and settings of the Auto-DJ (Redis + PostgreSQL fallback)."""
     redis = get_redis()
     if not redis:
         raise HTTPException(status_code=503, detail="Redis not available")
-        
-    enabled = await redis.get("auto_dj_enabled")
-    if isinstance(enabled, (bytes, bytearray)):
-        enabled = enabled.decode()
-    enabled = enabled == "1" if enabled else False
-    
-    clock = await redis.get("auto_dj_clock")
-    if isinstance(clock, (bytes, bytearray)):
-        clock = clock.decode()
-    clock = clock.split(",") if clock else ["A", "B", "A", "C"]
-    
-    clock_index = await redis.get("auto_dj_clock_index")
-    clock_index = int(clock_index) if clock_index else 0
-    
-    min_queue = await redis.get("auto_dj_min_queue")
-    min_queue = int(min_queue) if min_queue else 3
-    
-    queue_len = await redis.llen("radio_queue")
 
-    artist_sep = await redis.get("auto_dj_artist_sep_min")
-    title_sep = await redis.get("auto_dj_title_sep_min")
-    genre_sep = await redis.get("auto_dj_genre_sep_min")
-    bpm_sep = await redis.get("auto_dj_bpm_sep_min")
-    bpm_tol = await redis.get("auto_dj_bpm_tolerance")
-    
+    db_vals = await _load_autodj_from_db(session, station_id)
+
+    async def _get_or_hydrate(redis_key: str, db_key: str) -> str:
+        val = await redis.get(redis_key)
+        if val is not None:
+            return await _decode_redis(val, db_vals[db_key])
+        hydrated = db_vals[db_key]
+        await redis.set(redis_key, hydrated)
+        return hydrated
+
+    enabled_raw = await redis.get(autodj_enabled_key(station_id))
+    if enabled_raw is None:
+        enabled_str = "1" if db_vals["auto_dj_enabled"] in ("1", "true", "True") else "0"
+        await redis.set(autodj_enabled_key(station_id), enabled_str)
+    else:
+        enabled_str = await _decode_redis(enabled_raw, "0")
+    enabled = enabled_str in ("1", "true", "True")
+
+    clock_str = await _get_or_hydrate(autodj_clock_key(station_id), "auto_dj_clock")
+    clock = [c for c in clock_str.split(",") if c] or ["A", "B", "A", "C"]
+
+    clock_index_raw = await redis.get(autodj_clock_index_key(station_id))
+    clock_index = int(await _decode_redis(clock_index_raw, "0"))
+
+    min_queue = int(await _get_or_hydrate(autodj_min_queue_key(station_id), "auto_dj_min_queue"))
+    queue_len = await redis.llen(queue_key(station_id))
+
+    artist_sep = int(await _get_or_hydrate(autodj_sep_key(station_id, "artist_sep_min"), "auto_dj_artist_sep_min"))
+    title_sep = int(await _get_or_hydrate(autodj_sep_key(station_id, "title_sep_min"), "auto_dj_title_sep_min"))
+    genre_sep = int(await _get_or_hydrate(autodj_sep_key(station_id, "genre_sep_min"), "auto_dj_genre_sep_min"))
+    bpm_sep = int(await _get_or_hydrate(autodj_sep_key(station_id, "bpm_sep_min"), "auto_dj_bpm_sep_min"))
+    bpm_tol = float(await _get_or_hydrate(autodj_sep_key(station_id, "bpm_tolerance"), "auto_dj_bpm_tolerance"))
+
     return {
         "enabled": enabled,
         "clock": clock,
@@ -77,61 +142,81 @@ async def get_auto_dj_status():
         "current_category": clock[clock_index % max(1, len(clock))] if clock else "A",
         "min_queue_size": min_queue,
         "current_queue_len": queue_len,
-        "min_artist_separation_min": int(artist_sep) if artist_sep is not None else 30,
-        "min_title_separation_min": int(title_sep) if title_sep is not None else 120,
-        "min_genre_separation_min": int(genre_sep) if genre_sep is not None else 15,
-        "min_bpm_separation_min": int(bpm_sep) if bpm_sep is not None else 0,
-        "bpm_tolerance": float(bpm_tol) if bpm_tol is not None else 10.0,
+        "min_artist_separation_min": artist_sep,
+        "min_title_separation_min": title_sep,
+        "min_genre_separation_min": genre_sep,
+        "min_bpm_separation_min": bpm_sep,
+        "bpm_tolerance": bpm_tol,
     }
+
 
 @router.post("/toggle")
 async def toggle_auto_dj(
+    station_id: int = Depends(get_current_station_id),
+    session: AsyncSession = Depends(get_session),
     user = Depends(require_permission(PERM_MANAGE_SCHEDULER))
 ):
-    """Toggle Auto-DJ on or off."""
+    """Toggle Auto-DJ on or off (persisted in Redis + PostgreSQL)."""
     redis = get_redis()
     if not redis:
         raise HTTPException(status_code=503, detail="Redis not available")
-        
-    enabled = await redis.get("auto_dj_enabled")
-    is_enabled = enabled == "1" if enabled else False
-    
+
+    enabled = await redis.get(autodj_enabled_key(station_id))
+    enabled_str = await _decode_redis(enabled, "0")
+    is_enabled = enabled_str in ("1", "true", "True")
+
     new_state = "0" if is_enabled else "1"
-    await redis.set("auto_dj_enabled", new_state)
-    
-    logger.info(f"Auto-DJ toggled by {user.username}. New state: {'ON' if new_state == '1' else 'OFF'}")
-    
+    await redis.set(autodj_enabled_key(station_id), new_state)
+    await _persist_autodj_to_db(session, station_id, {"auto_dj_enabled": "true" if new_state == "1" else "false"})
+
+    logger.info(f"Auto-DJ [station={station_id}] toggled by {user.username}. New state: {'ON' if new_state == '1' else 'OFF'}")
+
     return {"enabled": new_state == "1"}
+
 
 @router.put("/settings")
 async def update_auto_dj_settings(
     settings: AutoDJSettings,
+    station_id: int = Depends(get_current_station_id),
+    session: AsyncSession = Depends(get_session),
     user = Depends(require_permission(PERM_MANAGE_SCHEDULER))
 ):
-    """Update Auto-DJ settings (Clock format and Min queue size)."""
+    """Update Auto-DJ settings (Clock format, Min queue size, separation) in Redis + PostgreSQL."""
     redis = get_redis()
     if not redis:
         raise HTTPException(status_code=503, detail="Redis not available")
-        
+
     if not settings.clock:
         raise HTTPException(status_code=400, detail="Clock cannot be empty")
-        
-    await redis.set("auto_dj_enabled", "1" if settings.enabled else "0")
-    await redis.set("auto_dj_clock", ",".join(settings.clock))
-    await redis.set("auto_dj_min_queue", str(settings.min_queue_size))
-    await redis.set("auto_dj_artist_sep_min", str(settings.min_artist_separation_min))
-    await redis.set("auto_dj_title_sep_min", str(settings.min_title_separation_min))
-    await redis.set("auto_dj_genre_sep_min", str(settings.min_genre_separation_min))
-    await redis.set("auto_dj_bpm_sep_min", str(settings.min_bpm_separation_min))
-    await redis.set("auto_dj_bpm_tolerance", str(settings.bpm_tolerance))
-    
+
+    clock_csv = ",".join(settings.clock)
+    await redis.set(autodj_enabled_key(station_id), "1" if settings.enabled else "0")
+    await redis.set(autodj_clock_key(station_id), clock_csv)
+    await redis.set(autodj_min_queue_key(station_id), str(settings.min_queue_size))
+    await redis.set(autodj_sep_key(station_id, "artist_sep_min"), str(settings.min_artist_separation_min))
+    await redis.set(autodj_sep_key(station_id, "title_sep_min"), str(settings.min_title_separation_min))
+    await redis.set(autodj_sep_key(station_id, "genre_sep_min"), str(settings.min_genre_separation_min))
+    await redis.set(autodj_sep_key(station_id, "bpm_sep_min"), str(settings.min_bpm_separation_min))
+    await redis.set(autodj_sep_key(station_id, "bpm_tolerance"), str(settings.bpm_tolerance))
+
     # Reset index if out of bounds
-    clock_index = await redis.get("auto_dj_clock_index")
+    clock_index = await redis.get(autodj_clock_index_key(station_id))
     if clock_index and int(clock_index) >= len(settings.clock):
-        await redis.set("auto_dj_clock_index", "0")
-        
-    logger.info(f"Auto-DJ settings updated by {user.username}")
-    
+        await redis.set(autodj_clock_index_key(station_id), "0")
+
+    await _persist_autodj_to_db(session, station_id, {
+        "auto_dj_enabled": "true" if settings.enabled else "false",
+        "auto_dj_clock": clock_csv,
+        "auto_dj_min_queue": str(settings.min_queue_size),
+        "auto_dj_artist_sep_min": str(settings.min_artist_separation_min),
+        "auto_dj_title_sep_min": str(settings.min_title_separation_min),
+        "auto_dj_genre_sep_min": str(settings.min_genre_separation_min),
+        "auto_dj_bpm_sep_min": str(settings.min_bpm_separation_min),
+        "auto_dj_bpm_tolerance": str(settings.bpm_tolerance),
+    })
+
+    logger.info(f"Auto-DJ settings [station={station_id}] updated by {user.username}")
+
     return {"status": "ok"}
 
 

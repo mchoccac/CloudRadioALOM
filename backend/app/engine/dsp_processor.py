@@ -699,6 +699,7 @@ class DSPChain:
     def __init__(self):
         self._effects: List[DSPEffect] = []
         self._lock = threading.RLock()
+        self.enabled: bool = True
         self._init_default_chain()
 
     def _init_default_chain(self):
@@ -761,6 +762,8 @@ class DSPChain:
     def process(self, samples: np.ndarray) -> np.ndarray:
         """Process audio through the entire chain using a single float32 pass."""
         with self._lock:
+            if not self.enabled:
+                return samples
             active_effects = [e for e in self._effects if e.enabled]
             if not active_effects:
                 return samples
@@ -858,30 +861,28 @@ class DSPChain:
         return 20.0 * math.log10(rms / 32768.0)
 
 
-# Singleton instance
-_dsp_chain: Optional[DSPChain] = None
+# Per-station DSP chain registry
+_dsp_chains: dict[int, DSPChain] = {}
 
 
-def get_dsp_chain() -> DSPChain:
-    """Get or create the singleton DSP chain."""
-    global _dsp_chain
-    if _dsp_chain is None:
-        _dsp_chain = DSPChain()
-        # Try to load persisted config from DB (best-effort, non-blocking)
+def get_dsp_chain(station_id: int = 1) -> DSPChain:
+    """Get or create the DSP chain for a given station_id."""
+    if station_id not in _dsp_chains:
+        chain = DSPChain()
         try:
-            _load_dsp_from_db(_dsp_chain)
+            _load_dsp_from_db(chain, station_id=station_id)
         except Exception as e:
             logger.warning(f"Could not load DSP config from DB (using defaults): {e}")
-    return _dsp_chain
+        _dsp_chains[station_id] = chain
+    return _dsp_chains[station_id]
 
 
-def _load_dsp_from_db(chain: DSPChain):
+def _load_dsp_from_db(chain: DSPChain, station_id: int = 1):
     """
     Load DSP configuration from the database.
     Called once at startup. Uses a synchronous session to avoid
     async complexity during engine initialization.
     """
-    import os
     from sqlalchemy import create_engine, text
 
     from app.config import settings
@@ -895,12 +896,21 @@ def _load_dsp_from_db(chain: DSPChain):
     try:
         with engine.connect() as conn:
             result = conn.execute(
-                text("SELECT config_json FROM dsp_config LIMIT 1")
+                text("SELECT config_json FROM dsp_config WHERE station_id = :sid LIMIT 1"),
+                {"sid": station_id},
             )
             row = result.fetchone()
             if row:
                 config = json.loads(row[0])
                 chain.from_dict(config)
-                logger.info("DSP config loaded from database")
+                logger.info("DSP config loaded from database for station %s", station_id)
+
+            enabled_res = conn.execute(
+                text("SELECT value FROM app_settings WHERE station_id = :sid AND key = 'dsp_enabled' LIMIT 1"),
+                {"sid": station_id},
+            )
+            enabled_row = enabled_res.fetchone()
+            if enabled_row and enabled_row[0] is not None:
+                chain.enabled = str(enabled_row[0]).lower() in ("true", "1", "yes")
     finally:
         engine.dispose()

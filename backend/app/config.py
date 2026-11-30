@@ -60,6 +60,16 @@ class Settings(BaseSettings):
     # LUFS Normalization (EBU R128)
     target_lufs: float = -16.0
 
+    # WebRTC Ultra-Low-Latency Microphone
+    webrtc_enabled: bool = True
+    webrtc_stun_url: str = "stun:stun.l.google.com:19302"
+    webrtc_turn_url: str = ""
+    webrtc_turn_user: str = ""
+    webrtc_turn_pass: str = ""
+    webrtc_public_ip: str = ""
+    webrtc_udp_port_range: str = "40000-40020"
+    webrtc_ice_timeout_sec: int = 15
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

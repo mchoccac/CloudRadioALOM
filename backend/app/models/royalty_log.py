@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Column, String, Float, DateTime, Index
+from sqlalchemy import Column, String, Float, Integer, DateTime, ForeignKey, Index
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -35,6 +35,9 @@ class RoyaltyLog(Base):
     __tablename__ = "royalty_logs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     track_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
 
     # Core identifiers

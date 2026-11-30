@@ -19,7 +19,7 @@ from app.models.models import AppSetting, FileType
 from app.config import settings as app_settings
 from app.engine.radio_engine import get_engine
 from app.models.schemas import SilenceDetectorSettings
-from app.auth.deps import get_current_user, require_permission, PERM_EDIT_SETTINGS, PERM_PLAYBACK_CONTROL
+from app.auth.deps import get_current_user, get_current_station_id, require_permission, PERM_EDIT_SETTINGS, PERM_PLAYBACK_CONTROL
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +34,7 @@ router = APIRouter(
 
 class CrossfadeSettings(BaseModel):
     """Global crossfade settings."""
+    enabled: bool = Field(default=True, description="Enable crossfade engine")
     fade_in_ms: int = Field(default=3000, ge=0, le=30000, description="Fade in duration in ms")
     fade_out_ms: int = Field(default=3000, ge=0, le=30000, description="Fade out duration in ms")
     mix_point_ms: int = Field(default=2500, ge=0, le=30000, description="Mix point (overlap) in ms")
@@ -43,6 +44,7 @@ class CrossfadeSettings(BaseModel):
 
 class MicrophoneSettings(BaseModel):
     """Global microphone settings."""
+    enabled: bool = Field(default=True, description="Enable microphone module")
     ducking_level: float = Field(default=0.2, ge=0.0, le=1.0, description="Music volume level when mic is active (0.0 to 1.0)")
     mic_amplifier: float = Field(default=1.0, ge=0.0, le=10.0, description="Microphone gain multiplier")
     push_to_talk: bool = Field(default=False, description="Use push-to-talk instead of toggle")
@@ -83,6 +85,7 @@ class FileTypeUpdate(BaseModel):
 # ─── Crossfade Settings ────────────────────────────────────────────────
 
 CROSSFADE_DEFAULTS = {
+    "crossfade_enabled": "true",
     "crossfade_fade_in_ms": "3000",
     "crossfade_fade_out_ms": "3000",
     "crossfade_mix_point_ms": "2500",
@@ -91,6 +94,7 @@ CROSSFADE_DEFAULTS = {
 }
 
 CROSSFADE_DESCRIPTIONS = {
+    "crossfade_enabled": "Enable crossfade engine",
     "crossfade_fade_in_ms": "Fade in duration in milliseconds",
     "crossfade_fade_out_ms": "Fade out duration in milliseconds",
     "crossfade_mix_point_ms": "Mix point (overlap) in milliseconds",
@@ -99,6 +103,7 @@ CROSSFADE_DESCRIPTIONS = {
 }
 
 MIC_DEFAULTS = {
+    "mic_enabled": "true",
     "mic_ducking_level": "0.2",
     "mic_amplifier": "1.0",
     "mic_push_to_talk": "false",
@@ -109,6 +114,7 @@ MIC_DEFAULTS = {
 }
 
 MIC_DESCRIPTIONS = {
+    "mic_enabled": "Enable microphone module",
     "mic_ducking_level": "Music volume level when mic is active (0.0 to 1.0)",
     "mic_amplifier": "Microphone gain multiplier",
     "mic_push_to_talk": "Use push-to-talk instead of toggle",
@@ -137,18 +143,22 @@ RELAY_DESCRIPTIONS = {
 }
 
 
-async def _get_setting(db: AsyncSession, key: str) -> Optional[str]:
-    """Get a setting value from the database."""
-    result = await db.execute(select(AppSetting).where(AppSetting.key == key))
+async def _get_setting(db: AsyncSession, key: str, station_id: int = 1) -> Optional[str]:
+    """Get a setting value from the database for a given station."""
+    result = await db.execute(
+        select(AppSetting).where(AppSetting.station_id == station_id, AppSetting.key == key)
+    )
     setting = result.scalar_one_or_none()
     if setting:
         return setting.value
     return None
 
 
-async def _set_setting(db: AsyncSession, key: str, value: str, description: str = ""):
-    """Set a setting value in the database (upsert)."""
-    result = await db.execute(select(AppSetting).where(AppSetting.key == key))
+async def _set_setting(db: AsyncSession, key: str, value: str, description: str = "", station_id: int = 1):
+    """Set a setting value in the database (upsert) for a given station."""
+    result = await db.execute(
+        select(AppSetting).where(AppSetting.station_id == station_id, AppSetting.key == key)
+    )
     setting = result.scalar_one_or_none()
     if setting:
         setting.value = value
@@ -162,6 +172,7 @@ async def _set_setting(db: AsyncSession, key: str, value: str, description: str 
             or description
         )
         setting = AppSetting(
+            station_id=station_id,
             key=key,
             value=value,
             description=desc,
@@ -169,48 +180,56 @@ async def _set_setting(db: AsyncSession, key: str, value: str, description: str 
         db.add(setting)
 
 
-async def _get_settings_batch(db: AsyncSession, keys: List[str]) -> Dict[str, str]:
+async def _get_settings_batch(db: AsyncSession, keys: List[str], station_id: int = 1) -> Dict[str, str]:
     """Fetch multiple settings in a single query to avoid N+1 round-trips."""
     if not keys:
         return {}
-    result = await db.execute(select(AppSetting).where(AppSetting.key.in_(keys)))
+    result = await db.execute(
+        select(AppSetting).where(AppSetting.station_id == station_id, AppSetting.key.in_(keys))
+    )
     return {row.key: row.value for row in result.scalars().all()}
 
 
 @router.get("/crossfade", response_model=CrossfadeSettings)
-async def get_crossfade_settings(db: AsyncSession = Depends(get_session)):
+async def get_crossfade_settings(
+    db: AsyncSession = Depends(get_session),
+    station_id: int = Depends(get_current_station_id),
+):
     """Get global crossfade settings."""
     result: Dict[str, Any] = {}
-    stored = await _get_settings_batch(db, list(CROSSFADE_DEFAULTS.keys()))
+    stored = await _get_settings_batch(db, list(CROSSFADE_DEFAULTS.keys()), station_id=station_id)
 
     for key, default in CROSSFADE_DEFAULTS.items():
         val = stored.get(key, default)
-        
+
         # Parse to correct type
         short_key = key.replace("crossfade_", "")
-        if short_key == "start_fade_out_on_mix":
+        if short_key in ("enabled", "start_fade_out_on_mix"):
             result[short_key] = val.lower() == "true"
         elif short_key == "trigger_mix_at_db":
             result[short_key] = float(val)
         else:
             result[short_key] = int(val)
-    
+
     return CrossfadeSettings(**result)
 
 
 # ─── Microphone Settings ───────────────────────────────────────────────
 
 @router.get("/mic", response_model=MicrophoneSettings)
-async def get_mic_settings(db: AsyncSession = Depends(get_session)):
+async def get_mic_settings(
+    db: AsyncSession = Depends(get_session),
+    station_id: int = Depends(get_current_station_id),
+):
     """Get global microphone settings."""
     result: Dict[str, Any] = {}
-    stored = await _get_settings_batch(db, list(MIC_DEFAULTS.keys()))
+    stored = await _get_settings_batch(db, list(MIC_DEFAULTS.keys()), station_id=station_id)
 
     for key, default in MIC_DEFAULTS.items():
         val = stored.get(key, default)
 
         short_key = key.replace("mic_", "")
-        if short_key in ("push_to_talk", "bed_enabled"):
+        if short_key in ("enabled", "push_to_talk", "bed_enabled"):
             result[short_key] = val.lower() == "true"
         elif short_key in ("ducking_level", "bed_volume"):
             result[short_key] = float(val)
@@ -248,10 +267,12 @@ def _validate_bed_path(bed_filename: Optional[str]) -> Optional[str]:
 async def update_mic_settings(
     settings: MicrophoneSettings,
     db: AsyncSession = Depends(get_session),
+    station_id: int = Depends(get_current_station_id),
 ):
     """Update global microphone settings."""
     validated_bed = _validate_bed_path(settings.bed_filename)
     mapping = {
+        "enabled": "mic_enabled",
         "ducking_level": "mic_ducking_level",
         "mic_amplifier": "mic_amplifier",
         "push_to_talk": "mic_push_to_talk",
@@ -274,11 +295,11 @@ async def update_mic_settings(
         else:
             str_val = str(val)
 
-        await _set_setting(db, db_key, str_val)
+        await _set_setting(db, db_key, str_val, station_id=station_id)
 
     await db.commit()
 
-    engine = get_engine()
+    engine = get_engine(station_id)
     engine.update_mic_settings(result)
 
     return MicrophoneSettings(**result)
@@ -366,41 +387,44 @@ async def update_relay_settings(
 async def update_crossfade_settings(
     settings: CrossfadeSettings,
     db: AsyncSession = Depends(get_session),
+    station_id: int = Depends(get_current_station_id),
 ):
     """Update global crossfade settings."""
     mapping = {
+        "enabled": "crossfade_enabled",
         "fade_in_ms": "crossfade_fade_in_ms",
         "fade_out_ms": "crossfade_fade_out_ms",
         "mix_point_ms": "crossfade_mix_point_ms",
         "trigger_mix_at_db": "crossfade_trigger_mix_at_db",
         "start_fade_out_on_mix": "crossfade_start_fade_out_on_mix",
     }
-    
+
     for field, key in mapping.items():
         value = getattr(settings, field)
         if isinstance(value, bool):
             str_val = "true" if value else "false"
         else:
             str_val = str(value)
-        await _set_setting(db, key, str_val)
-    
+        await _set_setting(db, key, str_val, station_id=station_id)
+
     await db.commit()
-    
+
     # Update the engine with new crossfade settings in real-time
     try:
-        engine = get_engine()
+        engine = get_engine(station_id)
         engine.set_crossfade_settings(
             fade_in_ms=settings.fade_in_ms,
             fade_out_ms=settings.fade_out_ms,
             mix_point_ms=settings.mix_point_ms,
             trigger_mix_at_db=settings.trigger_mix_at_db,
             start_fade_out_on_mix=settings.start_fade_out_on_mix,
+            enabled=settings.enabled,
         )
     except Exception as e:
         logger.warning(f"Could not update engine crossfade settings: {e}")
-    
+
     # Return updated settings
-    return await get_crossfade_settings(db)
+    return await get_crossfade_settings(db, station_id=station_id)
 
 
 # ─── File Type Crossfade Overrides ──────────────────────────────────────
@@ -528,6 +552,7 @@ class UISettings(BaseModel):
     """UI layout settings that persist across sessions."""
     cartwall_collapsed: bool = Field(default=False, description="Cart Wall panel collapsed state")
     scheduler_collapsed: bool = Field(default=False, description="Scheduler panel collapsed state")
+    waveform_enabled: bool = Field(default=True, description="Enable waveform display")
     waveform_style: str = Field(default="neon_stems", description="Waveform visualizer style")
     vu_meter_style: str = Field(default="digital_led", description="VU Meter visualizer style")
     theme: str = Field(default="dark", description="Studio UI theme: dark | light")
@@ -538,6 +563,7 @@ class UISettings(BaseModel):
 UI_DEFAULTS = {
     "ui_cartwall_collapsed": "false",
     "ui_scheduler_collapsed": "false",
+    "ui_waveform_enabled": "true",
     "ui_waveform_style": "neon_stems",
     "ui_vu_meter_style": "digital_led",
     "ui_theme": "dark",
@@ -548,6 +574,7 @@ UI_DEFAULTS = {
 UI_DESCRIPTIONS = {
     "ui_cartwall_collapsed": "Cart Wall panel collapsed state",
     "ui_scheduler_collapsed": "Scheduler panel collapsed state",
+    "ui_waveform_enabled": "Enable waveform display",
     "ui_waveform_style": "Waveform visualizer style",
     "ui_vu_meter_style": "VU Meter visualizer style",
     "ui_theme": "Studio UI theme (dark/light)",
@@ -557,15 +584,18 @@ UI_DESCRIPTIONS = {
 
 
 @router.get("/ui", response_model=UISettings)
-async def get_ui_settings(db: AsyncSession = Depends(get_session)):
+async def get_ui_settings(
+    db: AsyncSession = Depends(get_session),
+    station_id: int = Depends(get_current_station_id),
+):
     """Get UI layout settings."""
     result: Dict[str, Any] = {}
     for key, default in UI_DEFAULTS.items():
-        val = await _get_setting(db, key)
+        val = await _get_setting(db, key, station_id=station_id)
         if val is None:
             val = default
         short_key = key.replace("ui_", "")
-        if short_key in ["cartwall_collapsed", "scheduler_collapsed", "tour_completed"]:
+        if short_key in ["cartwall_collapsed", "scheduler_collapsed", "waveform_enabled", "tour_completed"]:
             result[short_key] = val.lower() == "true"
         else:
             result[short_key] = val
@@ -576,11 +606,13 @@ async def get_ui_settings(db: AsyncSession = Depends(get_session)):
 async def update_ui_settings(
     settings: dict,
     db: AsyncSession = Depends(get_session),
+    station_id: int = Depends(get_current_station_id),
 ):
     """Update UI layout settings. Only updates fields that are provided."""
     mapping = {
         "cartwall_collapsed": "ui_cartwall_collapsed",
         "scheduler_collapsed": "ui_scheduler_collapsed",
+        "waveform_enabled": "ui_waveform_enabled",
         "waveform_style": "ui_waveform_style",
         "vu_meter_style": "ui_vu_meter_style",
         "theme": "ui_theme",
@@ -591,11 +623,11 @@ async def update_ui_settings(
         if field in settings:
             value = settings[field]
             if isinstance(value, bool):
-                await _set_setting(db, key, "true" if value else "false")
+                await _set_setting(db, key, "true" if value else "false", station_id=station_id)
             else:
-                await _set_setting(db, key, str(value))
+                await _set_setting(db, key, str(value), station_id=station_id)
     await db.commit()
-    return await get_ui_settings(db)
+    return await get_ui_settings(db, station_id=station_id)
 
 
 # ─── Archive Enabled Settings ────────────────────────────────────────────
@@ -1006,6 +1038,344 @@ async def update_controller_settings(
     )
     await db.commit()
     return payload
+
+
+@router.post("/reset-all", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
+async def reset_all_settings(
+    station_id: int = Depends(get_current_station_id),
+    db: AsyncSession = Depends(get_session),
+):
+    """Restore factory defaults for all 9 studio settings modules for the active station."""
+    import json
+    from app.database import DEFAULT_SETTINGS
+    from app.models.models import DSPConfigDB, TimeTempConfig
+    from app.engine.dsp_processor import DSPChain, get_dsp_chain
+    from app.redis_client import get_redis
+    from app.services.redis_queue import autodj_enabled_key, autodj_min_queue_key
+
+    # 1. Reset DEFAULT_SETTINGS + UI waveform/VU + auto-intro + studio controllers
+    for key, (val, desc) in DEFAULT_SETTINGS.items():
+        await _set_setting(db, key, val, desc, station_id=station_id)
+
+    extra_defaults = {
+        "crossfade_enabled": ("true", "Enable crossfade engine"),
+        "mic_enabled": ("true", "Enable microphone module"),
+        "dsp_enabled": ("true", "Enable master DSP chain"),
+        "ui_waveform_enabled": ("true", "Enable waveform display"),
+        "ui_waveform_style": ("neon_stems", "Waveform display style"),
+        "ui_vu_meter_style": ("digital_led", "VU meter display style"),
+        "auto_intro_enabled": ("false", "Enable Auto Intro overlay"),
+        "auto_intro_sweeper_category": ("Jingle", "Sweeper category for Auto Intro"),
+        "auto_intro_duck_volume": ("0.35", "Music ducking volume during Auto Intro"),
+        "studio_controllers": (json.dumps(StudioControllerConfig().model_dump()), "Web MIDI and keyboard hotkey mappings"),
+    }
+    for key, (val, desc) in extra_defaults.items():
+        await _set_setting(db, key, val, desc, station_id=station_id)
+
+    # 2. Reset DSP FX chain
+    fresh_dsp = DSPChain()
+    dsp_chain = get_dsp_chain(station_id)
+    dsp_chain.from_dict(fresh_dsp.to_dict())
+    dsp_chain.enabled = True
+    dsp_res = await db.execute(select(DSPConfigDB).where(DSPConfigDB.station_id == station_id).limit(1))
+    dsp_row = dsp_res.scalar_one_or_none()
+    if dsp_row:
+        dsp_row.config_json = json.dumps(fresh_dsp.to_dict())
+
+    # 3. Reset Time & Temperature Announcer
+    tt_res = await db.execute(select(TimeTempConfig).where(TimeTempConfig.station_id == station_id).limit(1))
+    tt_row = tt_res.scalar_one_or_none()
+    if tt_row:
+        tt_row.units = "metric"
+        tt_row.lang = "es"
+        tt_row.enabled = True
+        tt_row.template = "It is %H%:%M% and the temperature is %T% degrees"
+        tt_row.tts_speed = 1.0
+        tt_row.tts_noise_scale = 0.667
+        tt_row.tts_noise_w = 0.8
+        tt_row.tts_length_scale = 1.0
+        tt_row.bed_filepath = None
+        tt_row.bed_volume = 0.3
+        tt_row.ducking_level = 0.2
+        tt_row.fade_duration_ms = 200
+
+    await db.commit()
+
+    # 4. Reset Redis Auto-DJ & Archive encoding keys
+    try:
+        redis = get_redis()
+        if redis:
+            from app.services.redis_queue import (
+                autodj_clock_key,
+                autodj_sep_key,
+                archive_redis_key,
+            )
+            await redis.set(autodj_enabled_key(station_id), "0")
+            await redis.set(autodj_min_queue_key(station_id), "3")
+            await redis.set(autodj_clock_key(station_id), "A,B,A,C")
+            await redis.set(autodj_sep_key(station_id, "artist_sep_min"), "30")
+            await redis.set(autodj_sep_key(station_id, "title_sep_min"), "120")
+            await redis.set(autodj_sep_key(station_id, "genre_sep_min"), "15")
+            await redis.set(autodj_sep_key(station_id, "bpm_sep_min"), "0")
+            await redis.set(autodj_sep_key(station_id, "bpm_tolerance"), "10.0")
+            await redis.set(archive_redis_key(station_id, "enabled"), "true")
+            await redis.set(archive_redis_key(station_id, "format"), "mp3")
+            await redis.set(archive_redis_key(station_id, "bitrate"), "128000")
+    except Exception as exc:
+        logger.warning("Could not reset Redis keys during reset-all: %s", exc)
+
+    # 5. Sync RadioEngine runtime
+    engine = get_engine(station_id)
+    engine.set_crossfade_settings(
+        fade_in_ms=3000,
+        fade_out_ms=3000,
+        mix_point_ms=2500,
+        trigger_mix_at_db=-14.0,
+        start_fade_out_on_mix=True,
+        enabled=True,
+    )
+    engine.update_mic_settings({
+        "enabled": True,
+        "ducking_level": 0.2,
+        "mic_amplifier": 1.0,
+        "push_to_talk": False,
+        "bed_enabled": False,
+        "bed_filename": None,
+        "bed_volume": 0.25,
+        "bed_fade_out_ms": 500,
+    })
+    engine.set_silence_settings({
+        "enabled": False,
+        "length_sec": 120,
+        "threshold_db": -70.0,
+        "action": "play_next_track",
+    })
+
+    return {"status": "ok", "station_id": station_id}
+
+
+# ─── Global Studio Modules Switchboard ───────────────────────────────────
+
+MODULE_IDS = (
+    "auto_dj",
+    "crossfade",
+    "microphone",
+    "silence_detector",
+    "fx_dsp",
+    "waveform",
+    "stream_recordings",
+    "studio_controllers",
+    "time_temp",
+)
+
+
+class ModuleToggleBody(BaseModel):
+    enabled: bool
+
+
+async def _read_modules_state(db: AsyncSession, station_id: int) -> Dict[str, bool]:
+    """Read current ON/OFF state of all 9 studio modules from PostgreSQL & Redis."""
+    import json
+    from app.models.models import TimeTempConfig
+    from app.engine.dsp_processor import get_dsp_chain
+    from app.redis_client import get_redis
+    from app.services.redis_queue import autodj_enabled_key
+
+    keys = [
+        "auto_dj_enabled",
+        "crossfade_enabled",
+        "mic_enabled",
+        "silence_enabled",
+        "dsp_enabled",
+        "ui_waveform_enabled",
+        "archive_enabled",
+        "studio_controllers",
+    ]
+    stored = await _get_settings_batch(db, keys, station_id=station_id)
+
+    # 1. Auto-DJ (Redis primary, PG mirror fallback)
+    auto_dj_on = stored.get("auto_dj_enabled", "false").lower() in ("true", "1")
+    try:
+        redis = get_redis()
+        if redis:
+            r_val = await redis.get(autodj_enabled_key(station_id))
+            if r_val is not None:
+                if isinstance(r_val, (bytes, bytearray)):
+                    r_val = r_val.decode()
+                auto_dj_on = str(r_val) in ("1", "true", "True")
+    except Exception:
+        pass
+
+    # 2. Crossfade
+    crossfade_on = stored.get("crossfade_enabled", "true").lower() == "true"
+
+    # 3. Microphone
+    mic_on = stored.get("mic_enabled", "true").lower() == "true"
+
+    # 4. Silence Detector
+    silence_on = stored.get("silence_enabled", "false").lower() == "true"
+
+    # 5. FX - DSP
+    chain = get_dsp_chain(station_id)
+    dsp_on = stored.get("dsp_enabled", "true" if chain.enabled else "false").lower() == "true"
+
+    # 6. Waveform Display
+    waveform_on = stored.get("ui_waveform_enabled", "true").lower() == "true"
+
+    # 7. Stream Recordings
+    archive_on = stored.get("archive_enabled", "true").lower() == "true"
+
+    # 8. Studio Controllers (active if either hotkeys or midi is enabled)
+    ctrl_on = True
+    raw_ctrl = stored.get("studio_controllers")
+    if raw_ctrl:
+        try:
+            ctrl_data = json.loads(raw_ctrl)
+            ctrl_on = bool(ctrl_data.get("hotkeys_enabled", True) or ctrl_data.get("midi_enabled", False))
+        except json.JSONDecodeError:
+            pass
+
+    # 9. Time & Temperature Announcer
+    tt_res = await db.execute(select(TimeTempConfig).where(TimeTempConfig.station_id == station_id).limit(1))
+    tt_row = tt_res.scalar_one_or_none()
+    time_temp_on = bool(tt_row.enabled) if tt_row else True
+
+    return {
+        "auto_dj": auto_dj_on,
+        "crossfade": crossfade_on,
+        "microphone": mic_on,
+        "silence_detector": silence_on,
+        "fx_dsp": dsp_on,
+        "waveform": waveform_on,
+        "stream_recordings": archive_on,
+        "studio_controllers": ctrl_on,
+        "time_temp": time_temp_on,
+    }
+
+
+async def _apply_module_toggle(
+    db: AsyncSession,
+    station_id: int,
+    module_id: str,
+    enabled: bool,
+) -> None:
+    """Apply and persist ON/OFF state for a single studio module."""
+    import json
+    from app.models.models import TimeTempConfig
+    from app.engine.dsp_processor import get_dsp_chain
+    from app.redis_client import get_redis
+    from app.services.redis_queue import autodj_enabled_key, archive_redis_key
+    from app.services.stream_archiver import get_archiver
+
+    str_val = "true" if enabled else "false"
+    engine = get_engine(station_id)
+
+    if module_id == "auto_dj":
+        await _set_setting(db, "auto_dj_enabled", str_val, "Auto-DJ enabled", station_id=station_id)
+        try:
+            redis = get_redis()
+            if redis:
+                await redis.set(autodj_enabled_key(station_id), "1" if enabled else "0")
+        except Exception:
+            pass
+    elif module_id == "crossfade":
+        await _set_setting(db, "crossfade_enabled", str_val, "Enable crossfade engine", station_id=station_id)
+        cf = await get_crossfade_settings(db, station_id=station_id)
+        engine.set_crossfade_settings(
+            fade_in_ms=cf.fade_in_ms,
+            fade_out_ms=cf.fade_out_ms,
+            mix_point_ms=cf.mix_point_ms,
+            trigger_mix_at_db=cf.trigger_mix_at_db,
+            start_fade_out_on_mix=cf.start_fade_out_on_mix,
+            enabled=enabled,
+        )
+    elif module_id == "microphone":
+        await _set_setting(db, "mic_enabled", str_val, "Enable microphone module", station_id=station_id)
+        engine.update_mic_settings({"enabled": enabled})
+    elif module_id == "silence_detector":
+        await _set_setting(db, "silence_enabled", str_val, "Enable silence detection", station_id=station_id)
+        engine.set_silence_settings({"enabled": enabled})
+    elif module_id == "fx_dsp":
+        await _set_setting(db, "dsp_enabled", str_val, "Enable master DSP chain", station_id=station_id)
+        chain = get_dsp_chain(station_id)
+        chain.enabled = enabled
+    elif module_id == "waveform":
+        await _set_setting(db, "ui_waveform_enabled", str_val, "Enable waveform display", station_id=station_id)
+    elif module_id == "stream_recordings":
+        await _set_setting(db, "archive_enabled", str_val, "Enable stream recording", station_id=station_id)
+        try:
+            redis = get_redis()
+            if redis:
+                await redis.set(archive_redis_key(station_id, "enabled"), str_val)
+        except Exception:
+            pass
+        archiver = get_archiver()
+        if enabled and not archiver._running:
+            archiver.start(engine)
+        elif not enabled and archiver._running:
+            await archiver.stop()
+    elif module_id == "studio_controllers":
+        raw = await _get_setting(db, "studio_controllers", station_id=station_id)
+        try:
+            cfg = json.loads(raw) if raw else StudioControllerConfig().model_dump()
+        except json.JSONDecodeError:
+            cfg = StudioControllerConfig().model_dump()
+        cfg["hotkeys_enabled"] = enabled
+        cfg["midi_enabled"] = enabled
+        await _set_setting(
+            db,
+            "studio_controllers",
+            json.dumps(cfg),
+            "Web MIDI and keyboard hotkey mappings",
+            station_id=station_id,
+        )
+    elif module_id == "time_temp":
+        tt_res = await db.execute(select(TimeTempConfig).where(TimeTempConfig.station_id == station_id).limit(1))
+        tt_row = tt_res.scalar_one_or_none()
+        if tt_row:
+            tt_row.enabled = enabled
+        else:
+            db.add(TimeTempConfig(station_id=station_id, enabled=enabled))
+
+
+@router.get("/modules")
+async def get_modules_status(
+    station_id: int = Depends(get_current_station_id),
+    db: AsyncSession = Depends(get_session),
+):
+    """Get ON/OFF status for all 9 studio modules."""
+    modules = await _read_modules_state(db, station_id)
+    return {"station_id": station_id, "modules": modules}
+
+
+@router.put("/modules/{module_id}", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
+async def toggle_single_module(
+    module_id: str,
+    body: ModuleToggleBody,
+    station_id: int = Depends(get_current_station_id),
+    db: AsyncSession = Depends(get_session),
+):
+    """Enable or disable a single studio module in real time."""
+    if module_id not in MODULE_IDS:
+        raise HTTPException(status_code=404, detail=f"Unknown module: {module_id}")
+    await _apply_module_toggle(db, station_id, module_id, body.enabled)
+    await db.commit()
+    modules = await _read_modules_state(db, station_id)
+    return {"status": "ok", "module": module_id, "enabled": body.enabled, "modules": modules}
+
+
+@router.post("/modules/toggle-all", dependencies=[Depends(require_permission(PERM_EDIT_SETTINGS))])
+async def toggle_all_modules(
+    body: ModuleToggleBody,
+    station_id: int = Depends(get_current_station_id),
+    db: AsyncSession = Depends(get_session),
+):
+    """Enable or disable all 9 studio modules globally."""
+    for mod_id in MODULE_IDS:
+        await _apply_module_toggle(db, station_id, mod_id, body.enabled)
+    await db.commit()
+    modules = await _read_modules_state(db, station_id)
+    return {"status": "ok", "enabled": body.enabled, "modules": modules}
 
 
 class GenericSettingUpdate(BaseModel):

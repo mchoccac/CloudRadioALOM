@@ -66,23 +66,26 @@ async def _redis_get(key: str, default: str) -> str:
     return default
 
 
-async def _get_archive_format() -> str:
+async def _get_archive_format(station_id: int = 1) -> str:
     """Get archive format from Redis, fallback to 'mp3'."""
-    return await _redis_get("archive_format", "mp3")
+    from app.services.redis_queue import archive_redis_key
+    return await _redis_get(archive_redis_key(station_id, "format"), "mp3")
 
 
-async def _get_archive_bitrate() -> int:
+async def _get_archive_bitrate(station_id: int = 1) -> int:
     """Get archive bitrate from Redis, fallback to 128000."""
-    val = await _redis_get("archive_bitrate", "128000")
+    from app.services.redis_queue import archive_redis_key
+    val = await _redis_get(archive_redis_key(station_id, "bitrate"), "128000")
     try:
         return int(val)
     except (ValueError, TypeError):
         return 128000
 
 
-async def _get_archive_retention_days() -> int:
+async def _get_archive_retention_days(station_id: int = 1) -> int:
     """Get archive retention days from Redis, fallback to 30."""
-    val = await _redis_get("archive_retention_days", "30")
+    from app.services.redis_queue import archive_redis_key
+    val = await _redis_get(archive_redis_key(station_id, "retention_days"), "30")
     try:
         return int(val)
     except (ValueError, TypeError):

@@ -84,7 +84,7 @@ test.describe('Fase 6: Studio UX Bar (Theme, i18n, Guided Tour)', () => {
 
     await page.locator('[data-tour="settings-menu"]').click();
     await page.getByRole('button', { name: /Crossfades/i }).click();
-    await expect(page.getByRole('button', { name: 'Guardar Ajustes Globales' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Restaurar Valores por Defecto' })).toBeVisible();
     await expect(page.getByText('Excepciones por Tipo de Archivo')).toBeVisible();
     await expect(page.getByText('Acerca del Crossfade')).toBeVisible();
     await page.getByTitle('Cerrar', { exact: true }).click();

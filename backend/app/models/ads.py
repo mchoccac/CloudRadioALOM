@@ -17,6 +17,9 @@ class AdCampaign(Base):
     __tablename__ = "ad_campaigns"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     client_name: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
     campaign_name: Mapped[str] = mapped_column(String(256), nullable=False)
     advertiser_category: Mapped[str] = mapped_column(String(128), default="General", index=True)
@@ -56,6 +59,9 @@ class AdScheduleSlot(Base):
     __tablename__ = "ad_schedule_slots"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     name: Mapped[str] = mapped_column(String(256), nullable=False)
     hour: Mapped[int] = mapped_column(Integer, default=0)
     minute: Mapped[int] = mapped_column(Integer, default=0)

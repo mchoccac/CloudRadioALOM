@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import type { StudioControllerConfig } from '../../lib/useStudioController';
 import { useI18n } from '../../lib/I18nContext';
+import { SettingsSyncBar } from './SettingsSyncBar';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -28,15 +29,22 @@ export function ControllerSettingsPanel({ onClose }: { onClose?: () => void }) {
   const [learningAction, setLearningAction] = useState<string | null>(null);
   const [midiSupported, setMidiSupported] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const loadedRef = useRef(false);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const nav = navigator as Navigator & { requestMIDIAccess?: unknown };
     setMidiSupported(typeof nav.requestMIDIAccess === 'function');
     fetch(`${API_BASE}/api/settings/controllers`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => d && setConfig(d))
-      .catch(() => {});
+      .then((d) => {
+        if (d) setConfig(d);
+      })
+      .catch(() => {})
+      .finally(() => {
+        loadedRef.current = true;
+      });
   }, []);
 
   useEffect(() => {
@@ -72,25 +80,47 @@ export function ControllerSettingsPanel({ onClose }: { onClose?: () => void }) {
     });
   };
 
-  const handleSave = async () => {
+  const persistControllers = useCallback(async (nextConfig: StudioControllerConfig) => {
     setSaving(true);
-    setMsg(null);
+    setSaved(false);
     try {
       const res = await fetch(`${API_BASE}/api/settings/controllers`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(config),
+        body: JSON.stringify(nextConfig),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       window.dispatchEvent(new CustomEvent('studio-controllers-updated'));
-      setMsg(dict.settingsControllers.savedMsg);
-      setTimeout(() => setMsg(null), 2500);
-    } catch (err: any) {
-      setMsg(`Error: ${err.message}`);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1800);
+    } catch {
+      // ignore transient errors
     } finally {
       setSaving(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!loadedRef.current) return;
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      persistControllers(config);
+    }, 300);
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, [config, persistControllers]);
+
+  const handleRestoreDefaults = useCallback(async () => {
+    const defaults: StudioControllerConfig = {
+      hotkeys: { Space: 'play_pause', KeyN: 'next', KeyS: 'stop', KeyM: 'mic_toggle' },
+      midi: {},
+      midi_enabled: true,
+      hotkeys_enabled: true,
+    };
+    setConfig(defaults);
+    await persistControllers(defaults);
+  }, [persistControllers]);
 
   return (
     <div className="p-4 space-y-4 text-xs">
@@ -120,12 +150,6 @@ export function ControllerSettingsPanel({ onClose }: { onClose?: () => void }) {
           </label>
         </div>
       </div>
-
-      {msg && (
-        <div className="px-3 py-2 rounded bg-studio-accent/20 text-studio-accent border border-studio-accent/30">
-          {msg}
-        </div>
-      )}
 
       <div className="space-y-2">
         {STUDIO_ACTIONS.map((act) => {
@@ -163,25 +187,11 @@ export function ControllerSettingsPanel({ onClose }: { onClose?: () => void }) {
         })}
       </div>
 
-      <div className="flex justify-end gap-2 pt-2">
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3 py-1.5 rounded bg-studio-surface-2 text-studio-text-dim hover:text-studio-text"
-          >
-            {dict.common.close}
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={handleSave}
-          disabled={saving}
-          className="px-4 py-1.5 rounded bg-studio-accent text-white font-semibold hover:bg-studio-accent/80 disabled:opacity-50"
-        >
-          {saving ? dict.settingsControllers.saving : dict.settingsControllers.saveBtn}
-        </button>
-      </div>
+      <SettingsSyncBar
+        saving={saving}
+        saved={saved}
+        onRestoreDefaults={handleRestoreDefaults}
+      />
     </div>
   );
 }

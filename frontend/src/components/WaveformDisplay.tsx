@@ -9,10 +9,11 @@ interface Props {
 }
 
 export function WaveformDisplay({ peaks, progressPct }: Props) {
-  const { waveformStyle, theme } = useSettings();
+  const { waveformEnabled, waveformStyle, theme } = useSettings();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
+    if (!waveformEnabled) return;
     const canvas = canvasRef.current;
     if (!canvas || !peaks || peaks.length === 0) return;
 
@@ -92,9 +93,9 @@ export function WaveformDisplay({ peaks, progressPct }: Props) {
     }
 
     ctx.restore();
-  }, [peaks, progressPct, waveformStyle, theme]);
+  }, [peaks, progressPct, waveformEnabled, waveformStyle, theme]);
 
-  if (!peaks || peaks.length === 0) {
+  if (!waveformEnabled || !peaks || peaks.length === 0) {
     return null;
   }
 

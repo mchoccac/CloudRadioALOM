@@ -17,7 +17,18 @@ test.describe('Fase 2: Studio Controllers (Web MIDI & Hotkeys)', () => {
     await expect(page.getByText(/Web MIDI & Studio Hotkeys/i)).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText(/Web MIDI API: Available/i)).toBeVisible();
 
-    await page.getByRole('button', { name: /Save Controllers/i }).click();
-    await expect(page.getByText(/Controllers saved!/i)).toBeVisible({ timeout: 10_000 });
+    // Auto-save triggers automatically when toggling hotkeys/MIDI without manual Save button
+    const putPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/settings/controllers') && res.request().method() === 'PUT' && res.status() === 200
+    );
+    await page.getByLabel(/Hotkeys/i).click();
+    await putPromise;
+    await expect(page.getByTestId('restore-defaults-btn')).toBeVisible();
+    // Restore original state
+    const restorePut = page.waitForResponse(
+      (res) => res.url().includes('/api/settings/controllers') && res.request().method() === 'PUT' && res.status() === 200
+    );
+    await page.getByLabel(/Hotkeys/i).click();
+    await restorePut;
   });
 });

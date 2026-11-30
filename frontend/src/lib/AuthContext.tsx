@@ -115,13 +115,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.startsWith(API_BASE) || url.startsWith('/api/')) {
         const token = localStorage.getItem(STORAGE_KEY_ACCESS);
-        if (token) {
-          const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
-          if (!headers.has('Authorization')) {
-            headers.set('Authorization', `Bearer ${token}`);
-          }
-          return originalFetch(input, { ...init, headers });
+        const stationId = localStorage.getItem('alom_station_id') || '1';
+        const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+        if (token && !headers.has('Authorization')) {
+          headers.set('Authorization', `Bearer ${token}`);
         }
+        if (!headers.has('X-Station-ID')) {
+          headers.set('X-Station-ID', stationId);
+        }
+        return originalFetch(input, { ...init, headers });
       }
       return originalFetch(input, init);
     };

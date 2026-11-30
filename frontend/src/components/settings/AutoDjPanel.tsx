@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
-import { Power, Settings2, Clock, ListOrdered, Save, RefreshCw, Layers } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Power, Settings2, Clock, ListOrdered, RefreshCw, Layers } from 'lucide-react';
 import { useAuth } from '../../lib/AuthContext';
 import { useI18n } from '../../lib/I18nContext';
+import { SettingsSyncBar } from './SettingsSyncBar';
 import { AutoDJStatus, AutoDJSettings } from '../../lib/types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -15,7 +16,10 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
   const [status, setStatus] = useState<AutoDJStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  const loadedRef = useRef(false);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   
   // Local state for editing settings
   const [clockStr, setClockStr] = useState('A, B, C');
@@ -66,12 +70,87 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
       if (data.min_title_separation_min != null) setTitleSep(data.min_title_separation_min);
       if (data.min_genre_separation_min != null) setGenreSep(data.min_genre_separation_min);
       if (data.min_bpm_separation_min != null) setBpmSep(data.min_bpm_separation_min);
+      loadedRef.current = true;
     } catch (err: any) {
       setError(err.message || 'Error fetching status');
     } finally {
       setLoading(false);
     }
   }, [accessToken]);
+
+  const persistAutoDjSettings = useCallback(async (
+    nextEnabled: boolean,
+    nextClockStr: string,
+    nextMinQueue: number,
+    nextArtistSep: number,
+    nextTitleSep: number,
+    nextGenreSep: number,
+    nextBpmSep: number,
+  ) => {
+    const clockArray = nextClockStr
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter((s) => s.length > 0);
+    if (clockArray.length === 0) return;
+
+    try {
+      setSaving(true);
+      setSaved(false);
+      setError('');
+      const res = await fetch(`${API_BASE}/api/auto-dj/settings`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
+        body: JSON.stringify({
+          enabled: nextEnabled,
+          clock: clockArray,
+          min_queue_size: nextMinQueue,
+          min_artist_separation_min: nextArtistSep,
+          min_title_separation_min: nextTitleSep,
+          min_genre_separation_min: nextGenreSep,
+          min_bpm_separation_min: nextBpmSep,
+        }),
+      });
+      if (!res.ok) throw new Error('Failed to save settings');
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1800);
+    } catch (err: any) {
+      setError(err.message || 'Error saving settings');
+    } finally {
+      setSaving(false);
+    }
+  }, [accessToken]);
+
+  useEffect(() => {
+    if (!loadedRef.current) return;
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      persistAutoDjSettings(
+        status?.enabled ?? false,
+        clockStr,
+        minQueue,
+        artistSep,
+        titleSep,
+        genreSep,
+        bpmSep,
+      );
+    }, 400);
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, [clockStr, minQueue, artistSep, titleSep, genreSep, bpmSep, status?.enabled, persistAutoDjSettings]);
+
+  const handleRestoreDefaults = useCallback(async () => {
+    setClockStr('A, B, A, C');
+    setMinQueue(3);
+    setArtistSep(30);
+    setTitleSep(120);
+    setGenreSep(15);
+    setBpmSep(0);
+    await persistAutoDjSettings(status?.enabled ?? false, 'A, B, A, C', 3, 30, 120, 15, 0);
+  }, [persistAutoDjSettings, status?.enabled]);
 
   useEffect(() => {
     fetchStatus();
@@ -341,21 +420,12 @@ export default function AutoDjPanel({ onClose }: { onClose?: () => void }) {
               </div>
             </div>
 
-            {/* Save Button */}
-            <div className="pt-2">
-              <button
-                onClick={handleSaveSettings}
-                disabled={saving || loading}
-                className="w-full flex items-center justify-center gap-2 bg-studio-surface-2 hover:bg-studio-accent/20 text-studio-text hover:text-studio-accent border border-studio-border hover:border-studio-accent/50 py-2.5 rounded transition-all font-medium text-sm disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {saving ? (
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Save className="w-4 h-4" />
-                )}
-                {saving ? dict.settingsAutoDj.saving : dict.settingsAutoDj.saveParams}
-              </button>
-            </div>
+            {/* Real-time Auto-Save & Restore Defaults */}
+            <SettingsSyncBar
+              saving={saving}
+              saved={saved}
+              onRestoreDefaults={handleRestoreDefaults}
+            />
           </div>
         </div>
         {/* Hourly Format Clocks Section */}

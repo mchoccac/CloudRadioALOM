@@ -37,7 +37,8 @@ class PlaylistGeneratorPro:
     - Weighted selection among coldest eligible tracks with progressive fallback
     """
 
-    def __init__(self):
+    def __init__(self, station_id: int = 1):
+        self.station_id = station_id
         self.clock = ["A", "B", "A", "C"]
         self.clock_index = 0
         self.min_artist_separation_min = 30
@@ -48,28 +49,33 @@ class PlaylistGeneratorPro:
 
     async def get_settings(self):
         """Fetch real-time settings from Redis."""
+        from app.services.redis_queue import (
+            autodj_clock_key,
+            autodj_clock_index_key,
+            autodj_sep_key,
+        )
         redis = get_redis()
         if not redis:
             return
 
-        clock_str = await redis.get("auto_dj_clock")
+        clock_str = await redis.get(autodj_clock_key(self.station_id))
         if isinstance(clock_str, (bytes, bytearray)):
             clock_str = clock_str.decode()
         if clock_str:
             self.clock = [c for c in clock_str.split(",") if c]
 
-        index_str = await redis.get("auto_dj_clock_index")
+        index_str = await redis.get(autodj_clock_index_key(self.station_id))
         if index_str:
             self.clock_index = int(index_str) % max(1, len(self.clock))
 
-        for key, attr, cast in [
-            ("auto_dj_artist_sep_min", "min_artist_separation_min", int),
-            ("auto_dj_title_sep_min", "min_title_separation_min", int),
-            ("auto_dj_genre_sep_min", "min_genre_separation_min", int),
-            ("auto_dj_bpm_sep_min", "min_bpm_separation_min", int),
-            ("auto_dj_bpm_tolerance", "bpm_tolerance", float),
+        for suffix, attr, cast in [
+            ("artist_sep_min", "min_artist_separation_min", int),
+            ("title_sep_min", "min_title_separation_min", int),
+            ("genre_sep_min", "min_genre_separation_min", int),
+            ("bpm_sep_min", "min_bpm_separation_min", int),
+            ("bpm_tolerance", "bpm_tolerance", float),
         ]:
-            val = await redis.get(key)
+            val = await redis.get(autodj_sep_key(self.station_id, suffix))
             if val is not None:
                 try:
                     setattr(self, attr, cast(val))
@@ -77,9 +83,10 @@ class PlaylistGeneratorPro:
                     pass
 
     async def save_settings(self):
+        from app.services.redis_queue import autodj_clock_index_key
         redis = get_redis()
         if redis:
-            await redis.set("auto_dj_clock_index", str(self.clock_index))
+            await redis.set(autodj_clock_index_key(self.station_id), str(self.clock_index))
 
     async def _resolve_active_clock(self, session: AsyncSession) -> tuple[List[str], bool]:
         """Use hourly FormatClock if defined and enabled for the current hour."""

@@ -29,10 +29,12 @@ async def create_playlist(
     name: str,
     description: str = "",
     is_favorite: bool = False,
+    station_id: int = 1,
 ) -> Dict[str, Any]:
     """Create a new empty playlist."""
     playlist = PlaylistDB(
         id=str(uuid.uuid4()),
+        station_id=station_id,
         name=name,
         description=description,
         is_favorite=is_favorite,
@@ -44,10 +46,12 @@ async def create_playlist(
     return _playlist_to_dict(playlist)
 
 
-async def list_playlists(session: AsyncSession) -> List[Dict[str, Any]]:
+async def list_playlists(session: AsyncSession, station_id: int = 1) -> List[Dict[str, Any]]:
     """List all saved playlists with track count and total duration."""
     result = await session.execute(
-        select(PlaylistDB).order_by(PlaylistDB.updated_at.desc())
+        select(PlaylistDB)
+        .where(PlaylistDB.station_id == station_id)
+        .order_by(PlaylistDB.updated_at.desc())
     )
     playlists = result.scalars().all()
 

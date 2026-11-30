@@ -4,6 +4,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../lib/AuthContext';
 import { useToast } from '../lib/ToastContext';
 import { useI18n } from '../lib/I18nContext';
+import { useStation } from '../lib/StationContext';
+import { useSettings } from '../lib/SettingsContext';
 import { Drawer } from './ui/Drawer';
 
 // ─── Types ─────────────────────────────────────────────────────────────
@@ -99,10 +101,102 @@ interface AdminPanelProps {
 // ─── Component ─────────────────────────────────────────────────────────
 
 export function AdminPanel({ open, onClose }: AdminPanelProps) {
-  const { toast } = useToast();
+  const { toast, confirm } = useToast();
   const { dict, t } = useI18n();
   const { accessToken, hasPermission } = useAuth();
-  const [tab, setTab] = useState<'general' | 'users'>('general');
+  const { stations, refreshStations, activeStationId, setActiveStationId } = useStation();
+  const { setWaveformEnabled } = useSettings();
+  const [tab, setTab] = useState<'general' | 'users' | 'stations'>('general');
+  const [moduleStates, setModuleStates] = useState<Record<string, boolean>>({});
+  const [modulesLoading, setModulesLoading] = useState(false);
+
+  const fetchModuleStates = useCallback(async () => {
+    setModulesLoading(true);
+    try {
+      const headers: Record<string, string> = {};
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+      const res = await fetch(`${API_BASE}/api/settings/modules`, { headers });
+      if (res.ok) {
+        const data = await res.json();
+        setModuleStates(data.modules || {});
+      }
+    } catch {
+      // ignore
+    } finally {
+      setModulesLoading(false);
+    }
+  }, [accessToken]);
+
+  useEffect(() => {
+    if (open && tab === 'general') {
+      fetchModuleStates();
+    }
+  }, [open, tab, activeStationId, fetchModuleStates]);
+
+  const handleToggleModule = useCallback(async (moduleId: string, nextVal: boolean) => {
+    setModuleStates((prev) => ({ ...prev, [moduleId]: nextVal }));
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+      const res = await fetch(`${API_BASE}/api/settings/modules/${moduleId}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ enabled: nextVal }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setModuleStates(data.modules || {});
+        if (moduleId === 'waveform') setWaveformEnabled(nextVal);
+        if (moduleId === 'microphone' && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('alom-mic-enabled-changed', { detail: nextVal }));
+        }
+        toast({ type: 'success', message: dict.common.autoSaved });
+      } else {
+        setModuleStates((prev) => ({ ...prev, [moduleId]: !nextVal }));
+      }
+    } catch {
+      setModuleStates((prev) => ({ ...prev, [moduleId]: !nextVal }));
+    }
+  }, [accessToken, dict.common.autoSaved, setWaveformEnabled, toast]);
+
+  const handleToggleAllModules = useCallback(async (enableAll: boolean) => {
+    if (!enableAll) {
+      const ok = await confirm({
+        title: dict.common.disableAll,
+        message: dict.common.disableAllConfirm,
+        confirmLabel: dict.common.disableAll,
+        cancelLabel: dict.common.cancel,
+        variant: 'danger',
+      });
+      if (!ok) return;
+    }
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+      const res = await fetch(`${API_BASE}/api/settings/modules/toggle-all`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ enabled: enableAll }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setModuleStates(data.modules || {});
+        setWaveformEnabled(enableAll);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('alom-mic-enabled-changed', { detail: enableAll }));
+        }
+        toast({ type: 'success', message: dict.common.autoSaved });
+      }
+    } catch {
+      toast({ type: 'error', message: 'Failed to update modules' });
+    }
+  }, [accessToken, confirm, dict.common.autoSaved, dict.common.cancel, dict.common.disableAll, dict.common.disableAllConfirm, setWaveformEnabled, toast]);
+
+  // Station creation state
+  const [newStationSlug, setNewStationSlug] = useState('');
+  const [newStationName, setNewStationName] = useState('');
+  const [newStationGenre, setNewStationGenre] = useState('Various');
+  const [stationBusy, setStationBusy] = useState(false);
 
   // Authentication is always required - no toggle option
   const authRequired = true;
@@ -270,7 +364,14 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
       toast({ type: 'warning', message: dict.admin.cannotDeleteMaster });
       return;
     }
-    if (!confirm(t(dict.admin.deleteConfirm, { username: user.username }))) return;
+    const confirmed = await confirm({
+      title: dict.admin.delete,
+      message: t(dict.admin.deleteConfirm, { username: user.username }),
+      confirmLabel: dict.admin.delete,
+      cancelLabel: dict.common.cancel,
+      variant: 'danger',
+    });
+    if (!confirmed) return;
 
     try {
       const res = await fetch(`${API_BASE}/api/users/${user.id}`, {
@@ -337,6 +438,17 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
           >
             {dict.admin.usersTab}
           </button>
+          <button
+            data-testid="admin-stations-tab"
+            onClick={() => { setTab('stations'); refreshStations(); }}
+            className={`flex-1 px-4 py-3 text-sm font-bold transition-colors ${
+              tab === 'stations'
+                ? 'text-studio-accent border-b-2 border-studio-accent'
+                : 'text-studio-text-dim hover:text-studio-text'
+            }`}
+          >
+            {dict.admin.stationsTab || 'Stations'}
+          </button>
         </div>
 
         {/* Tab: General */}
@@ -354,6 +466,220 @@ export function AdminPanel({ open, onClose }: AdminPanelProps) {
                 {' — '}
                 {dict.admin.loginRequiredNote}
               </div>
+            </div>
+
+            {hasPermission('edit_settings') && (
+              <div className="bg-studio-surface-2 rounded-xl p-4 border border-studio-border space-y-3" data-testid="modules-switchboard">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <h3 className="text-sm font-bold text-studio-text">{dict.common.modulesTitle}</h3>
+                    <p className="text-xs text-studio-text-dim mt-0.5">{dict.common.modulesDesc}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="modules-enable-all-btn"
+                      onClick={() => handleToggleAllModules(true)}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 border border-emerald-500/30 text-xs font-bold transition-colors"
+                    >
+                      {dict.common.enableAll}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="modules-disable-all-btn"
+                      onClick={() => handleToggleAllModules(false)}
+                      className="px-2.5 py-1.5 rounded-lg bg-studio-surface hover:bg-red-500/20 text-studio-text-dim hover:text-red-400 border border-studio-border hover:border-red-500/30 text-xs font-bold transition-colors"
+                    >
+                      {dict.common.disableAll}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="divide-y divide-studio-border/50 border border-studio-border/60 rounded-lg overflow-hidden bg-studio-surface">
+                  {(Object.keys(dict.common.moduleNames) as Array<keyof typeof dict.common.moduleNames>).map((modId) => {
+                    const isOn = Boolean(moduleStates[modId]);
+                    return (
+                      <div
+                        key={modId}
+                        className="flex items-center justify-between px-3 py-2 text-xs"
+                        data-testid={`module-row-${modId}`}
+                      >
+                        <span className="font-medium text-studio-text">
+                          {dict.common.moduleNames[modId]}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={modulesLoading}
+                          data-testid={`module-toggle-${modId}`}
+                          onClick={() => handleToggleModule(modId, !isOn)}
+                          className={`px-2.5 py-1 rounded text-[11px] font-bold uppercase tracking-wider transition-all ${
+                            isOn
+                              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                              : 'bg-studio-surface-2 text-studio-text-dim border border-studio-border'
+                          }`}
+                        >
+                          {isOn ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {hasPermission('edit_settings') && (
+              <div className="bg-studio-surface-2 rounded-xl p-4 border border-red-500/30 flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-studio-text">{dict.common.restoreAllDefaults}</h3>
+                  <p className="text-xs text-studio-text-dim mt-1">
+                    {dict.common.restoreAllDefaultsConfirm}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="restore-all-defaults-btn"
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: dict.common.restoreAllDefaults,
+                      message: dict.common.restoreAllDefaultsConfirm,
+                      confirmLabel: dict.common.restoreAllDefaults,
+                      cancelLabel: dict.common.cancel,
+                      variant: 'danger',
+                    });
+                    if (!ok) return;
+                    const res = await fetch(`${API_BASE}/api/settings/reset-all`, { method: 'POST' });
+                    if (res.ok) {
+                      toast({ type: 'success', message: dict.common.autoSaved });
+                    } else {
+                      toast({ type: 'error', message: 'Failed to restore defaults' });
+                    }
+                  }}
+                  className="shrink-0 px-3 py-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-400 border border-red-500/30 text-xs font-bold transition-colors"
+                >
+                  {dict.common.restoreAllDefaults}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab: Stations (Multi-Tenant) */}
+        {tab === 'stations' && (
+          <div className="p-4 space-y-4">
+            <div className="bg-studio-surface-2 rounded-xl p-4 border border-studio-border space-y-3">
+              <h3 className="text-sm font-bold text-studio-text">
+                {dict.admin.createStationTitle || 'Create Station'}
+              </h3>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  data-testid="station-slug-input"
+                  type="text"
+                  placeholder="slug (e.g. rock-fm)"
+                  value={newStationSlug}
+                  onChange={(e) => setNewStationSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+                  className="bg-studio-surface border border-studio-border rounded-lg px-3 py-1.5 text-xs text-studio-text"
+                />
+                <input
+                  data-testid="station-name-input"
+                  type="text"
+                  placeholder="Station Name"
+                  value={newStationName}
+                  onChange={(e) => setNewStationName(e.target.value)}
+                  className="bg-studio-surface border border-studio-border rounded-lg px-3 py-1.5 text-xs text-studio-text"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="Genre"
+                  value={newStationGenre}
+                  onChange={(e) => setNewStationGenre(e.target.value)}
+                  className="flex-1 bg-studio-surface border border-studio-border rounded-lg px-3 py-1.5 text-xs text-studio-text"
+                />
+                <button
+                  data-testid="create-station-btn"
+                  disabled={stationBusy || !newStationSlug.trim() || !newStationName.trim()}
+                  onClick={async () => {
+                    setStationBusy(true);
+                    try {
+                      const res = await fetch(`${API_BASE}/api/stations`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          slug: newStationSlug.trim(),
+                          name: newStationName.trim(),
+                          genre: newStationGenre.trim() || 'Various',
+                        }),
+                      });
+                      if (res.ok) {
+                        setNewStationSlug('');
+                        setNewStationName('');
+                        await refreshStations();
+                        toast({ type: 'success', message: dict.admin.stationCreated || 'Station created' });
+                      } else {
+                        const err = await res.json().catch(() => ({}));
+                        toast({ type: 'error', message: err.detail || 'Failed to create station' });
+                      }
+                    } finally {
+                      setStationBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-studio-accent text-black text-xs font-bold disabled:opacity-50"
+                >
+                  + {dict.admin.addStationBtn || 'Add'}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {stations.map((st) => (
+                <div
+                  key={st.id}
+                  data-testid={`station-row-${st.slug}`}
+                  className="bg-studio-surface-2 rounded-xl p-3 border border-studio-border flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-studio-text truncate">{st.name}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-studio-surface text-studio-text-dim font-mono">
+                        {st.slug}
+                      </span>
+                      {st.id === activeStationId && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold">
+                          ACTIVE
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-studio-text-dim mt-0.5">
+                      ID: {st.id} · {st.genre} · {st.icecast_mount}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {st.id !== activeStationId && (
+                      <button
+                        onClick={() => setActiveStationId(st.id)}
+                        className="px-2 py-1 text-xs rounded-lg bg-studio-surface hover:bg-studio-border text-studio-text"
+                      >
+                        Switch
+                      </button>
+                    )}
+                    {st.id !== 1 && (
+                      <button
+                        onClick={async () => {
+                          const res = await fetch(`${API_BASE}/api/stations/${st.id}`, { method: 'DELETE' });
+                          if (res.ok) {
+                            await refreshStations();
+                            toast({ type: 'success', message: dict.admin.stationDeleted || 'Station deleted' });
+                          }
+                        }}
+                        className="px-2 py-1 text-xs rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-400"
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         )}

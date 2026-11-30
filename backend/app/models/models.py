@@ -29,6 +29,40 @@ def generate_uuid() -> str:
     return str(uuid.uuid4())
 
 
+class StationDB(Base):
+    """Multi-tenant radio station definition (id=1, slug='default' auto-created)."""
+    __tablename__ = "stations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    slug: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(String(512), default="")
+    genre: Mapped[str] = mapped_column(String(128), default="Various")
+    logo_url: Mapped[str] = mapped_column(String(512), default="")
+    icecast_mount: Mapped[str] = mapped_column(String(128), default="/live")
+    hls_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class UserStationDB(Base):
+    """Per-station RBAC assignment linking operators to specific stations."""
+    __tablename__ = "user_stations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(32), default="operator")
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "station_id", name="uq_user_stations_user_station"),
+    )
+
+
 class MusicTrack(Base):
     """
     Core music library track entry.
@@ -39,7 +73,10 @@ class MusicTrack(Base):
     __tablename__ = "music_tracks"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
-    filepath: Mapped[str] = mapped_column(String(1024), unique=True, nullable=False, index=True)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
+    filepath: Mapped[str] = mapped_column(String(1024), nullable=False, index=True)
     filename: Mapped[str] = mapped_column(String(512), nullable=False)
     file_extension: Mapped[str] = mapped_column(String(10), nullable=False)
     file_size: Mapped[int] = mapped_column(Integer, default=0)
@@ -136,6 +173,7 @@ class MusicTrack(Base):
     file_type: Mapped[Optional["FileType"]] = relationship("FileType", back_populates="tracks")
     
     __table_args__ = (
+        UniqueConstraint("station_id", "filepath", name="uq_music_tracks_station_filepath"),
         Index("idx_music_tracks_artist_title", "artist", "title"),
         Index("idx_music_tracks_genre_artist", "genre", "artist"),
         Index("idx_music_tracks_last_played", "last_played"),
@@ -148,6 +186,9 @@ class FormatClock(Base):
     __tablename__ = "format_clocks"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     hour_of_day: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)  # 0-23 or None (default)
     slots_json: Mapped[str] = mapped_column(Text, default='["A","B","A","C"]')
@@ -220,6 +261,9 @@ class SchedulerEventDB(Base):
     __tablename__ = "scheduler_events"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     name: Mapped[str] = mapped_column(String(256), default="")
     group_name: Mapped[str] = mapped_column(String(128), default="")
     
@@ -292,6 +336,9 @@ class CartWallConfig(Base):
     __tablename__ = "cart_wall_configs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     name: Mapped[str] = mapped_column(String(128), default="Cart Wall")
     rows: Mapped[int] = mapped_column(Integer, default=5)
     columns: Mapped[int] = mapped_column(Integer, default=5)
@@ -337,6 +384,9 @@ class QueueItemDB(Base):
     __tablename__ = "queue_items"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     position: Mapped[int] = mapped_column(Integer, default=0, index=True)
     filename: Mapped[str] = mapped_column(String(1024), nullable=False)
     artist: Mapped[str] = mapped_column(String(512), default="Unknown Artist")
@@ -358,6 +408,9 @@ class PlaylistDB(Base):
     __tablename__ = "playlists"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     name: Mapped[str] = mapped_column(String(256), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
     is_favorite: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -414,6 +467,9 @@ class PlaybackLog(Base):
     __tablename__ = "playback_logs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     track_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
     filename: Mapped[str] = mapped_column(String(1024), nullable=False)
     title: Mapped[str] = mapped_column(String(512), default="Unknown Title")
@@ -433,16 +489,22 @@ class PlaybackLog(Base):
 
 class AppSetting(Base):
     """
-    Application settings key/value store (like ALOM Options).
-    
-    Stores global settings such as crossfade defaults, UI preferences, etc.
+    Application settings key/value store (like ALOM Options), scoped per station.
     """
     __tablename__ = "app_settings"
 
-    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
+    key: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     value: Mapped[str] = mapped_column(Text, default="")
     description: Mapped[str] = mapped_column(String(512), default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("station_id", "key", name="uq_app_settings_station_key"),
+    )
 
 
 class User(Base):
@@ -510,6 +572,9 @@ class VoiceTrackDB(Base):
     __tablename__ = "voice_tracks"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     filename: Mapped[str] = mapped_column(String(1024), nullable=False)
     duration: Mapped[float] = mapped_column(Float, default=0.0)
     intro_overlap: Mapped[float] = mapped_column(Float, default=0.0)
@@ -534,6 +599,9 @@ class TeaserDB(Base):
     __tablename__ = "teasers"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     filename: Mapped[str] = mapped_column(String(1024), nullable=False)
     duration: Mapped[float] = mapped_column(Float, default=0.0)
     track_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -550,6 +618,9 @@ class DSPConfigDB(Base):
     __tablename__ = "dsp_config"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     config_json: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -565,6 +636,9 @@ class TimeTempConfig(Base):
     __tablename__ = "time_temp_config"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     
     # ── OpenWeatherMap ──
     openweather_api_key: Mapped[str] = mapped_column(String(256), default="")
@@ -618,6 +692,9 @@ class RssFeed(Base):
     __tablename__ = "rss_feeds"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     name: Mapped[str] = mapped_column(String(256), nullable=False)
     url: Mapped[str] = mapped_column(String(2048), nullable=False)
 
@@ -665,6 +742,9 @@ class ListenerSnapshot(Base):
     __tablename__ = "listener_snapshots"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     recorded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
     listeners: Mapped[int] = mapped_column(Integer, default=0)
     peak_listeners: Mapped[int] = mapped_column(Integer, default=0)
@@ -677,6 +757,9 @@ class BroadcastEncoderDB(Base):
     __tablename__ = "broadcast_encoders"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     protocol: Mapped[str] = mapped_column(String(32), default="icecast2")
     host: Mapped[str] = mapped_column(String(256), default="icecast")
@@ -695,6 +778,9 @@ class SongRequestDB(Base):
     __tablename__ = "song_requests"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     track_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     artist: Mapped[str] = mapped_column(String(256), default="")
     title: Mapped[str] = mapped_column(String(256), nullable=False)
@@ -710,6 +796,9 @@ class AuditLogDB(Base):
     __tablename__ = "audit_logs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), default=1, nullable=False, index=True
+    )
     username: Mapped[str] = mapped_column(String(64), default="system", index=True)
     action: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     target: Mapped[str] = mapped_column(String(256), default="")

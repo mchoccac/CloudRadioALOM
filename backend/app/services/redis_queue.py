@@ -8,17 +8,91 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-QUEUE_KEY = "radio_queue"
+QUEUE_KEY = "station:1:queue"
 
-async def get_queue() -> List[Dict[str, Any]]:
+
+def queue_key(station_id: int = 1) -> str:
+    return f"station:{station_id}:queue"
+
+
+def status_channel(station_id: int = 1) -> str:
+    return f"station:{station_id}:status"
+
+
+def autodj_enabled_key(station_id: int = 1) -> str:
+    return f"station:{station_id}:auto_dj_enabled"
+
+
+def autodj_min_queue_key(station_id: int = 1) -> str:
+    return f"station:{station_id}:auto_dj_min_queue"
+
+
+def autodj_clock_key(station_id: int = 1) -> str:
+    return f"station:{station_id}:auto_dj_clock"
+
+
+def autodj_clock_index_key(station_id: int = 1) -> str:
+    return f"station:{station_id}:auto_dj_clock_index"
+
+
+def autodj_sep_key(station_id: int, suffix: str) -> str:
+    return f"station:{station_id}:auto_dj_{suffix}"
+
+
+def archive_redis_key(station_id: int, suffix: str) -> str:
+    return f"station:{station_id}:archive_{suffix}"
+
+
+async def migrate_legacy_redis_keys() -> None:
+    """One-shot migration of legacy single-station Redis keys to station:1:*."""
+    redis = get_redis()
+    if not redis:
+        return
+    try:
+        if await redis.exists("radio_queue") and not await redis.exists(queue_key(1)):
+            items = await redis.lrange("radio_queue", 0, -1)
+            if items:
+                await redis.rpush(queue_key(1), *items)
+            await redis.delete("radio_queue")
+        legacy_pairs = [
+            ("auto_dj_enabled", autodj_enabled_key(1)),
+            ("auto_dj_min_queue", autodj_min_queue_key(1)),
+            ("auto_dj_clock", autodj_clock_key(1)),
+            ("auto_dj_clock_index", autodj_clock_index_key(1)),
+            ("auto_dj_artist_sep_min", autodj_sep_key(1, "artist_sep_min")),
+            ("auto_dj_title_sep_min", autodj_sep_key(1, "title_sep_min")),
+            ("auto_dj_genre_sep_min", autodj_sep_key(1, "genre_sep_min")),
+            ("auto_dj_bpm_sep_min", autodj_sep_key(1, "bpm_sep_min")),
+            ("auto_dj_bpm_tolerance", autodj_sep_key(1, "bpm_tolerance")),
+            ("archive_enabled", archive_redis_key(1, "enabled")),
+            ("archive_format", archive_redis_key(1, "format")),
+            ("archive_bitrate", archive_redis_key(1, "bitrate")),
+            ("archive_retention_days", archive_redis_key(1, "retention_days")),
+        ]
+        for old_k, new_k in legacy_pairs:
+            if await redis.exists(old_k) and not await redis.exists(new_k):
+                val = await redis.get(old_k)
+                if val is not None:
+                    await redis.set(new_k, val)
+                await redis.delete(old_k)
+    except Exception as exc:
+        logger.warning("Legacy Redis key migration skipped: %s", exc)
+
+
+async def get_queue(station_id: int = 1) -> List[Dict[str, Any]]:
     """Get the full queue from Redis."""
     redis = get_redis()
     if not redis:
         return []
-    items = await redis.lrange(QUEUE_KEY, 0, -1)
+    items = await redis.lrange(queue_key(station_id), 0, -1)
     return [json.loads(item) for item in items]
 
-async def add_to_queue(filename: str, is_scheduled: bool = False, voice_track_id: str = None) -> Dict[str, Any]:
+async def add_to_queue(
+    filename: str,
+    is_scheduled: bool = False,
+    voice_track_id: str = None,
+    station_id: int = 1,
+) -> Dict[str, Any]:
     """Add a track to the end of the Redis queue."""
     redis = get_redis()
     if not redis:
@@ -120,16 +194,16 @@ async def add_to_queue(filename: str, is_scheduled: bool = False, voice_track_id
         "treat_as_voice": track_meta.get("treat_as_voice", False),
     }
     
-    await redis.rpush(QUEUE_KEY, json.dumps(track))
+    await redis.rpush(queue_key(station_id), json.dumps(track))
     logger.info(f"Added to Redis queue: {title} by {artist}")
     return track
 
-async def update_queue_segue(index: int, segue_params: Dict[str, Any]) -> Dict[str, Any] | None:
+async def update_queue_segue(index: int, segue_params: Dict[str, Any], station_id: int = 1) -> Dict[str, Any] | None:
     """Update segue mixing parameters on a specific Redis queue item."""
     redis = get_redis()
     if not redis:
         raise Exception("Redis not connected")
-    items = await get_queue()
+    items = await get_queue(station_id=station_id)
     if not items:
         return None
     target_idx = index if 0 <= index < len(items) else len(items) - 1
@@ -139,13 +213,13 @@ async def update_queue_segue(index: int, segue_params: Dict[str, Any]) -> Dict[s
         item["voice_track_id"] = segue_params["vt_id"]
     item["vt_intro_overlap"] = max(0.0, float(segue_params.get("fade_in_ms", 300)) / 1000.0)
     item["vt_outro_overlap"] = max(0.0, float(segue_params.get("fade_out_ms", 300)) / 1000.0)
-    await redis.lset(QUEUE_KEY, target_idx, json.dumps(item))
+    await redis.lset(queue_key(station_id), target_idx, json.dumps(item))
     return item
 
 
-async def get_queue_segue(index: int) -> Dict[str, Any] | None:
+async def get_queue_segue(index: int, station_id: int = 1) -> Dict[str, Any] | None:
     """Get segue parameters and neighboring track metadata for a queue item."""
-    items = await get_queue()
+    items = await get_queue(station_id=station_id)
     if not items:
         return None
     target_idx = index if 0 <= index < len(items) else len(items) - 1
@@ -168,12 +242,12 @@ async def get_queue_segue(index: int) -> Dict[str, Any] | None:
     }
 
 
-async def pop_next_track() -> Dict[str, Any]:
+async def pop_next_track(station_id: int = 1) -> Dict[str, Any]:
     """Pop the next track from the front of the queue."""
     redis = get_redis()
     if not redis:
         return None
-    item = await redis.lpop(QUEUE_KEY)
+    item = await redis.lpop(queue_key(station_id))
     if item:
         return json.loads(item)
     return None
@@ -215,16 +289,16 @@ return 1
 """
 
 
-async def remove_from_queue(index: int) -> bool:
+async def remove_from_queue(index: int, station_id: int = 1) -> bool:
     """Atomically remove a track at a specific index via Redis Lua script."""
     redis = get_redis()
     if not redis or index < 0:
         return False
 
-    res = await redis.eval(_LUA_REMOVE_AT, 1, QUEUE_KEY, str(index))
+    res = await redis.eval(_LUA_REMOVE_AT, 1, queue_key(station_id), str(index))
     return bool(res)
 
-async def lpush_to_queue(item: Dict[str, Any]) -> Dict[str, Any]:
+async def lpush_to_queue(item: Dict[str, Any], station_id: int = 1) -> Dict[str, Any]:
     """Prepend a track to the front of the Redis queue (LPUSH)."""
     redis = get_redis()
     if not redis:
@@ -234,32 +308,32 @@ async def lpush_to_queue(item: Dict[str, Any]) -> Dict[str, Any]:
     if "id" not in item:
         item["id"] = str(uuid.uuid4())
     
-    await redis.lpush(QUEUE_KEY, json.dumps(item))
+    await redis.lpush(queue_key(station_id), json.dumps(item))
     logger.info(f"LPUSH to Redis queue: {item.get('title', 'unknown')} by {item.get('artist', 'unknown')}")
     return item
 
 
-async def clear_queue() -> bool:
+async def clear_queue(station_id: int = 1) -> bool:
     """Clear the entire Redis queue."""
     redis = get_redis()
     if not redis:
         return False
-    await redis.delete(QUEUE_KEY)
+    await redis.delete(queue_key(station_id))
     logger.info("Redis queue cleared")
     return True
 
 
-async def reorder_queue(from_index: int, to_index: int) -> bool:
+async def reorder_queue(from_index: int, to_index: int, station_id: int = 1) -> bool:
     """Atomically reorder queue by moving item from_index to to_index via Redis Lua script."""
     redis = get_redis()
     if not redis or from_index < 0:
         return False
 
-    res = await redis.eval(_LUA_REORDER, 1, QUEUE_KEY, str(from_index), str(to_index))
+    res = await redis.eval(_LUA_REORDER, 1, queue_key(station_id), str(from_index), str(to_index))
     return bool(res)
 
 
-async def cross_boundary_reorder(engine, from_idx: int, to_idx: int) -> bool:
+async def cross_boundary_reorder(engine, from_idx: int, to_idx: int, station_id: int = 1) -> bool:
     """Handle drag & drop between the engine's local queue and the Redis queue."""
     redis = get_redis()
     if not redis:
@@ -271,16 +345,16 @@ async def cross_boundary_reorder(engine, from_idx: int, to_idx: int) -> bool:
     if from_idx >= local_len and to_idx < local_len:
         # Redis -> Local
         redis_idx = from_idx - local_len
-        items = await redis.lrange(QUEUE_KEY, 0, -1)
+        items = await redis.lrange(queue_key(station_id), 0, -1)
         if redis_idx < 0 or redis_idx >= len(items):
             return False
             
         item_json = items.pop(redis_idx)
         
         async with redis.pipeline(transaction=True) as pipe:
-            pipe.delete(QUEUE_KEY)
+            pipe.delete(queue_key(station_id))
             if items:
-                pipe.rpush(QUEUE_KEY, *items)
+                pipe.rpush(queue_key(station_id), *items)
             await pipe.execute()
             
         data = json.loads(item_json)
@@ -315,14 +389,14 @@ async def cross_boundary_reorder(engine, from_idx: int, to_idx: int) -> bool:
         item_json = json.dumps(track_dict)
         
         redis_idx = to_idx - (local_len - 1)
-        items = await redis.lrange(QUEUE_KEY, 0, -1)
+        items = await redis.lrange(queue_key(station_id), 0, -1)
         redis_idx = max(0, min(redis_idx, len(items)))
         items.insert(redis_idx, item_json)
         
         async with redis.pipeline(transaction=True) as pipe:
-            pipe.delete(QUEUE_KEY)
+            pipe.delete(queue_key(station_id))
             if items:
-                pipe.rpush(QUEUE_KEY, *items)
+                pipe.rpush(queue_key(station_id), *items)
             await pipe.execute()
             
         # Broadcast status again since redis queue updated
@@ -333,13 +407,13 @@ async def cross_boundary_reorder(engine, from_idx: int, to_idx: int) -> bool:
         
     return False
 
-async def assign_vt_to_queue_item(redis_idx: int, voice_track_id: str, session) -> bool:
+async def assign_vt_to_queue_item(redis_idx: int, voice_track_id: str, session, station_id: int = 1) -> bool:
     """Assign a voice track to a queue item in Redis."""
     redis = get_redis()
     if not redis:
         return False
         
-    items = await redis.lrange(QUEUE_KEY, 0, -1)
+    items = await redis.lrange(queue_key(station_id), 0, -1)
     if redis_idx < 0 or redis_idx >= len(items):
         return False
         
@@ -360,9 +434,9 @@ async def assign_vt_to_queue_item(redis_idx: int, voice_track_id: str, session) 
     items[redis_idx] = json.dumps(data)
     
     async with redis.pipeline(transaction=True) as pipe:
-        pipe.delete(QUEUE_KEY)
+        pipe.delete(queue_key(station_id))
         if items:
-            pipe.rpush(QUEUE_KEY, *items)
+            pipe.rpush(queue_key(station_id), *items)
         await pipe.execute()
         
     from app.engine.radio_engine import get_engine
@@ -376,13 +450,13 @@ async def assign_vt_to_queue_item(redis_idx: int, voice_track_id: str, session) 
     return True
 
 
-async def remove_vt_from_queue_item(redis_idx: int) -> bool:
+async def remove_vt_from_queue_item(redis_idx: int, station_id: int = 1) -> bool:
     """Remove a voice track assignment from a queue item in Redis."""
     redis = get_redis()
     if not redis:
         return False
         
-    items = await redis.lrange(QUEUE_KEY, 0, -1)
+    items = await redis.lrange(queue_key(station_id), 0, -1)
     if redis_idx < 0 or redis_idx >= len(items):
         return False
 
@@ -398,9 +472,9 @@ async def remove_vt_from_queue_item(redis_idx: int) -> bool:
     items[redis_idx] = json.dumps(data)
     
     async with redis.pipeline(transaction=True) as pipe:
-        pipe.delete(QUEUE_KEY)
+        pipe.delete(queue_key(station_id))
         if items:
-            pipe.rpush(QUEUE_KEY, *items)
+            pipe.rpush(queue_key(station_id), *items)
         await pipe.execute()
         
     from app.engine.radio_engine import get_engine

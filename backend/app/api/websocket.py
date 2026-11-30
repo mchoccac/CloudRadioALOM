@@ -18,46 +18,48 @@ logger = logging.getLogger(__name__)
 
 
 class ConnectionManager:
-    """Manages WebSocket connections and broadcasts status."""
+    """Manages WebSocket connections and broadcasts status per station."""
 
     def __init__(self):
-        self._connections: Set[WebSocket] = set()
-        self._broadcast_task = None
-        self._running = False
+        self._connections: dict[int, Set[WebSocket]] = {}
+        self._broadcast_tasks: dict[int, asyncio.Task] = {}
 
-    async def connect(self, websocket: WebSocket):
-        """Accept a new WebSocket connection."""
+    async def connect(self, websocket: WebSocket, station_id: int = 1):
+        """Accept a new WebSocket connection for a given station."""
         await websocket.accept()
-        self._connections.add(websocket)
-        logger.info(f"WebSocket connected. Total: {len(self._connections)}")
+        conns = self._connections.setdefault(station_id, set())
+        conns.add(websocket)
+        logger.info(f"WebSocket connected (station={station_id}). Total: {len(conns)}")
 
-        # Start broadcast loop if not running
-        if not self._running:
-            self._running = True
-            self._broadcast_task = asyncio.create_task(self._broadcast_loop())
+        task = self._broadcast_tasks.get(station_id)
+        if task is None or task.done():
+            self._broadcast_tasks[station_id] = asyncio.create_task(
+                self._broadcast_loop(station_id)
+            )
 
-    async def disconnect(self, websocket: WebSocket):
+    async def disconnect(self, websocket: WebSocket, station_id: int = 1):
         """Remove a WebSocket connection."""
-        self._connections.discard(websocket)
-        logger.info(f"WebSocket disconnected. Total: {len(self._connections)}")
+        conns = self._connections.get(station_id)
+        if conns:
+            conns.discard(websocket)
+            logger.info(f"WebSocket disconnected (station={station_id}). Total: {len(conns)}")
+            if len(conns) == 0:
+                task = self._broadcast_tasks.pop(station_id, None)
+                if task and not task.done():
+                    task.cancel()
 
-        if len(self._connections) == 0 and self._running:
-            self._running = False
-            if self._broadcast_task:
-                self._broadcast_task.cancel()
-                self._broadcast_task = None
-
-    async def broadcast(self, status: TrackStatus):
-        """Send status to all connected clients concurrently with per-client timeout."""
-        if not self._connections:
+    async def broadcast(self, status: TrackStatus, station_id: int = 1):
+        """Send status to all connected clients for station_id."""
+        if not self._connections.get(station_id):
             return
-        await self._broadcast_payload(status.model_dump_json())
+        await self._broadcast_payload(status.model_dump_json(), station_id=station_id)
 
-    async def _broadcast_payload(self, payload: str):
-        """Send a serialized JSON payload to all connected WebSocket clients."""
-        conns = list(self._connections)
-        if not conns:
+    async def _broadcast_payload(self, payload: str, station_id: int = 1):
+        """Send a serialized JSON payload to all connected WebSocket clients for station_id."""
+        conns_set = self._connections.get(station_id)
+        if not conns_set:
             return
+        conns = list(conns_set)
 
         async def _send_one(ws: WebSocket):
             await asyncio.wait_for(ws.send_text(payload), timeout=1.0)
@@ -68,38 +70,40 @@ class ConnectionManager:
         )
         for ws, res in zip(conns, results):
             if isinstance(res, Exception):
-                self._connections.discard(ws)
+                conns_set.discard(ws)
 
-    async def _broadcast_loop(self):
-        """Listen to Redis Pub/Sub and broadcast engine status at 10Hz."""
+    async def _broadcast_loop(self, station_id: int = 1):
+        """Listen to Redis Pub/Sub for station_id and broadcast engine status at 10Hz."""
         from app.redis_client import get_redis
-        
+        from app.services.redis_queue import status_channel
+
         redis_client = get_redis()
         if not redis_client:
             logger.error("Redis client not initialized for broadcast loop")
             return
 
+        channel = status_channel(station_id)
         pubsub = redis_client.pubsub()
-        await pubsub.subscribe("radio_status")
-        logger.info("Subscribed to radio_status channel in Redis")
+        await pubsub.subscribe(channel)
+        logger.info(f"Subscribed to {channel} channel in Redis")
 
         try:
             async for message in pubsub.listen():
-                if not self._running:
+                if not self._connections.get(station_id):
                     break
                 if message["type"] == "message":
-                    if self._connections:
-                        await self._broadcast_payload(message["data"])
+                    if self._connections.get(station_id):
+                        await self._broadcast_payload(message["data"], station_id=station_id)
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.error(f"Redis Pub/Sub broadcast error: {e}")
+            logger.error(f"Redis Pub/Sub broadcast error ({channel}): {e}")
         finally:
             try:
-                await pubsub.unsubscribe("radio_status")
+                await pubsub.unsubscribe(channel)
             finally:
                 await pubsub.aclose()
-            logger.info("Unsubscribed from radio_status channel")
+            logger.info(f"Unsubscribed from {channel} channel")
 
 
 # Singleton connection manager
@@ -109,36 +113,46 @@ manager = ConnectionManager()
 async def websocket_endpoint(websocket: WebSocket, token: str | None = None):
     """
     WebSocket endpoint at /ws/status.
-    Sends TrackStatus JSON at 10Hz.
-    Also accepts incoming messages for control commands.
-    Requires a valid JWT access token passed as query parameter.
+    Sends TrackStatus JSON at 10Hz for the requested ?station_id= (default 1).
     """
     token = token or websocket.query_params.get("token")
+    try:
+        station_id = int(websocket.query_params.get("station_id", "1"))
+    except ValueError:
+        await websocket.close(code=4000, reason="Invalid station_id")
+        return
+
     if not token:
         await websocket.close(code=4001, reason="Authentication required")
         return
 
     current_user = None
+    allowed_station = False
     try:
-        from app.auth.deps import validate_ws_token
+        from app.auth.deps import validate_ws_token, user_has_station_access
         from app.database import get_session_sync
         async with get_session_sync()() as session:
             current_user = await validate_ws_token(token, session)
+            if current_user is not None:
+                allowed_station = await user_has_station_access(current_user, station_id, session)
     except Exception as e:
         logger.error(f"WebSocket auth error: {e}")
 
     if current_user is None:
         await websocket.close(code=4001, reason="Invalid or expired token")
         return
+    if not allowed_station:
+        await websocket.close(code=4003, reason=f"Access denied to station {station_id}")
+        return
     
-    await manager.connect(websocket)
+    await manager.connect(websocket, station_id=station_id)
     try:
         while True:
             # Wait for incoming messages (control commands from client)
             data = await websocket.receive_text()
             try:
                 msg = json.loads(data)
-                await _handle_ws_message(websocket, msg, current_user)
+                await _handle_ws_message(websocket, msg, current_user, station_id=station_id)
             except json.JSONDecodeError:
                 await websocket.send_json({"error": "Invalid JSON"})
     except WebSocketDisconnect:
@@ -146,7 +160,7 @@ async def websocket_endpoint(websocket: WebSocket, token: str | None = None):
     except Exception as e:
         logger.error(f"WebSocket error: {e}")
     finally:
-        await manager.disconnect(websocket)
+        await manager.disconnect(websocket, station_id=station_id)
 
 
 async def _persist_queue(engine):
@@ -181,7 +195,7 @@ WS_ACTION_PERMISSIONS = {
 }
 
 
-async def _handle_ws_message(websocket: WebSocket, msg: dict, current_user=None):
+async def _handle_ws_message(websocket: WebSocket, msg: dict, current_user=None, station_id: int = 1):
     """Handle incoming WebSocket control messages."""
     action = msg.get("action")
     required_perm = WS_ACTION_PERMISSIONS.get(action)
@@ -191,7 +205,7 @@ async def _handle_ws_message(websocket: WebSocket, msg: dict, current_user=None)
             await websocket.send_json({"error": f"Missing required permission: {required_perm}"})
             return
 
-    engine = get_engine()
+    engine = get_engine(station_id)
 
     if action == "play":
         engine.play()
@@ -328,6 +342,9 @@ async def _handle_ws_message(websocket: WebSocket, msg: dict, current_user=None)
                 )
                 await websocket.send_json({"error": "Missing required permission: use_mic"})
                 return
+        if not getattr(engine, "_mic_enabled", True):
+            await websocket.send_json({"error": "Microphone module is disabled in studio settings"})
+            return
         engine.mic_on()
         await websocket.send_json({"status": "ok", "action": "mic_on", "mic_active": True})
     elif action == "mic_off":
@@ -398,8 +415,12 @@ async def mic_websocket_endpoint(websocket: WebSocket, token: str | None = None)
         return
 
     await websocket.accept()
-    engine = get_engine()
-    logger.info("MIC WebSocket connected")
+    try:
+        mic_station_id = int(websocket.query_params.get("station_id", "1"))
+    except ValueError:
+        mic_station_id = 1
+    engine = get_engine(mic_station_id)
+    logger.info(f"MIC WebSocket connected (station={mic_station_id})")
 
     try:
         while True:
@@ -443,8 +464,12 @@ async def audio_websocket_endpoint(websocket: WebSocket, token: str | None = Non
         return
 
     await websocket.accept()
-    engine = get_engine()
-    logger.info("Audio WebSocket connected")
+    try:
+        audio_station_id = int(websocket.query_params.get("station_id", "1"))
+    except ValueError:
+        audio_station_id = 1
+    engine = get_engine(audio_station_id)
+    logger.info(f"Audio WebSocket connected (station={audio_station_id})")
 
     # Capture the asyncio event loop from this async context
     # This is critical: send_pcm runs from a non-asyncio thread (audio streaming thread),

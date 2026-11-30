@@ -8,6 +8,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libavdevice-dev \
     libavutil-dev \
     libswresample-dev \
+    libopus-dev \
+    libvpx-dev \
+    libsrtp2-dev \
+    pkg-config \
     build-essential \
     curl \
     tzdata \

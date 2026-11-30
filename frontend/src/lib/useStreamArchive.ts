@@ -36,7 +36,8 @@ export async function fetchArchiveFiles(): Promise<ArchiveFilesResponse> {
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to fetch archive files: ${response.statusText}`);
+    const errBody = await response.json().catch(() => ({}));
+    throw new Error(errBody.detail || `Failed to fetch archive files (${response.status} ${response.statusText})`);
   }
 
   return response.json();

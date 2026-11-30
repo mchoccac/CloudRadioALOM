@@ -9,14 +9,14 @@ Provides:
 import logging
 from typing import Optional
 
-from fastapi import Depends, HTTPException, status, WebSocket
+from fastapi import Depends, HTTPException, Query, Request, status, WebSocket
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.auth.jwt import decode_token, get_token_from_headers
 from app.database import get_session
-from app.models.models import User
+from app.models.models import StationDB, User, UserStationDB
 
 logger = logging.getLogger(__name__)
 
@@ -220,3 +220,75 @@ def user_has_permission(user: Optional["User"], permission: str) -> bool:
         return False
 
     return getattr(user, attr_name, False)
+
+
+# ─── Multi-Station Resolution & RBAC ───────────────────────────────────
+
+async def user_has_station_access(
+    user: Optional["User"],
+    station_id: int,
+    session: AsyncSession,
+) -> bool:
+    """
+    Check if a user has access to a given station_id.
+
+    - Admins / full_access users have access to all stations.
+    - Operators with explicit UserStationDB rows are restricted to those stations.
+    - Operators with zero UserStationDB rows default to station_id=1 for backward compatibility.
+    """
+    if user is None:
+        return True
+    if user.is_admin or user.full_access:
+        return True
+
+    res = await session.execute(
+        select(UserStationDB.station_id).where(UserStationDB.user_id == user.id)
+    )
+    assigned_ids = {row[0] for row in res.fetchall()}
+    if not assigned_ids:
+        return station_id == 1
+    return station_id in assigned_ids
+
+
+async def get_current_station_id(
+    request: Request,
+    station_id: Optional[int] = Query(default=None),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    session: AsyncSession = Depends(get_session),
+) -> int:
+    """
+    Resolve active station_id from ?station_id= -> X-Station-ID header -> default 1.
+    Verifies station existence and per-station RBAC if authenticated.
+    """
+    sid: Optional[int] = station_id
+    if sid is None:
+        raw_hdr = request.headers.get("X-Station-ID")
+        if raw_hdr is not None and raw_hdr.strip() != "":
+            try:
+                sid = int(raw_hdr.strip())
+            except ValueError:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid X-Station-ID header",
+                )
+    if sid is None:
+        sid = 1
+
+    st_res = await session.execute(select(StationDB.id).where(StationDB.id == sid))
+    if st_res.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Station {sid} not found",
+        )
+
+    if credentials is not None:
+        user = await _get_user_from_token(credentials.credentials, session, expected_type="access")
+        if user is not None and user.is_active:
+            allowed = await user_has_station_access(user, sid, session)
+            if not allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Access denied to station {sid}",
+                )
+
+    return sid

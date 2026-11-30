@@ -15,7 +15,7 @@ from app.database import get_session
 from app.services import playlist_service
 from app.engine.radio_engine import get_engine
 from app.services.redis_queue import get_queue as get_redis_queue
-from app.auth.deps import get_current_user, require_permission, PERM_MANAGE_PLAYLISTS, PERM_EDIT_QUEUE
+from app.auth.deps import get_current_user, get_current_station_id, require_permission, PERM_MANAGE_PLAYLISTS, PERM_EDIT_QUEUE
 
 logger = logging.getLogger(__name__)
 
@@ -162,12 +162,13 @@ async def create_playlist(
     name: str,
     description: str = "",
     is_favorite: bool = False,
+    station_id: int = Depends(get_current_station_id),
     session: AsyncSession = Depends(get_session),
 ):
     """Create a new empty playlist."""
     try:
         playlist = await playlist_service.create_playlist(
-            session, name=name, description=description, is_favorite=is_favorite
+            session, name=name, description=description, is_favorite=is_favorite, station_id=station_id
         )
         return playlist
     except Exception as e:
@@ -176,10 +177,13 @@ async def create_playlist(
 
 
 @router.get("")
-async def list_playlists(session: AsyncSession = Depends(get_session)):
+async def list_playlists(
+    station_id: int = Depends(get_current_station_id),
+    session: AsyncSession = Depends(get_session),
+):
     """List all saved playlists."""
     try:
-        playlists = await playlist_service.list_playlists(session)
+        playlists = await playlist_service.list_playlists(session, station_id=station_id)
         return {"playlists": playlists, "total": len(playlists)}
     except Exception as e:
         logger.error(f"Error listing playlists: {e}")

@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Clock, Mic, Play, Loader2, CheckCircle2, AlertCircle, Eye, EyeOff, Download, Trash2, Check, Search } from 'lucide-react';
 import { useToast } from '../../lib/ToastContext';
 import { useI18n } from '../../lib/I18nContext';
+import { SettingsSyncBar } from './SettingsSyncBar';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -141,6 +142,8 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
   const [fadeDurationMs, setFadeDurationMs] = useState(200);
   const [bedFilepath, setBedFilepath] = useState<string | null>(null);
   const [bedVolume, setBedVolume] = useState(0.3);
+  const loadedRef = useRef(false);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ─── Voice Manager State ─────────────────────────────────────────────
   interface VoiceInfo { voice: string; language: string; speaker: string; quality: string; size_mb: number; installed: boolean; }
@@ -228,34 +231,46 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
         setBedVolume(data.bed_volume);
       }
     } catch (err) { console.error('[TimeTemp] Failed to fetch config:', err); }
-    finally { setLoading(false); }
+    finally { loadedRef.current = true; setLoading(false); }
   }, []);
 
   useEffect(() => { fetchConfig(); fetchVoices(); }, [fetchConfig, fetchVoices]);
 
   useEffect(() => { if (config?.tts_voice) setActiveVoice(config.tts_voice); }, [config?.tts_voice]);
 
-  // Save settings
-  const handleSave = async () => {
-    if (saving) return;
+  // Real-time auto-save
+  const persistConfig = useCallback(async (payload: Record<string, unknown>) => {
     setSaving(true); setSaved(false);
     try {
-      const payload: Record<string, unknown> = {
-        enabled, openweather_api_key: apiKey, city_name: cityName, lat, lon,
-        template, template_translation: templateTranslation,
-        ducking_level: duckingLevel, fade_duration_ms: fadeDurationMs,
-        bed_filepath: bedFilepath, bed_volume: bedVolume,
-      };
       const res = await fetch(`${API_BASE}/api/tts/config`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const updated = await res.json();
       setConfig(updated); setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
+      setTimeout(() => setSaved(false), 1800);
     } catch (err) { console.error('[TimeTemp] Failed to save settings:', err); toast({ type: 'error', message: 'Error saving settings' }); }
     finally { setSaving(false); }
-  };
+  }, [toast]);
+
+  useEffect(() => {
+    if (!loadedRef.current) return;
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      persistConfig({
+        enabled, openweather_api_key: apiKey, city_name: cityName, lat, lon,
+        template, template_translation: templateTranslation,
+        ducking_level: duckingLevel, fade_duration_ms: fadeDurationMs,
+        bed_filepath: bedFilepath, bed_volume: bedVolume,
+      });
+    }, 400);
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, [
+    enabled, apiKey, cityName, lat, lon, template, templateTranslation,
+    duckingLevel, fadeDurationMs, bedFilepath, bedVolume, persistConfig,
+  ]);
 
   // Use a predefined phrase
   const handleUsePhrase = (phrase: typeof PREDEFINED_PHRASES[0]) => {
@@ -264,9 +279,8 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
     setActiveTab('settings');
   };
 
-  // Trigger announcement
-  // Reset all fields to defaults
-  const handleResetDefaults = () => {
+  // Reset all fields to defaults and persist immediately
+  const handleResetDefaults = async () => {
     setEnabled(true);
     setApiKey("");
     setCityName("Cobán");
@@ -278,6 +292,12 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
     setFadeDurationMs(200);
     setBedFilepath(null);
     setBedVolume(0.3);
+    await persistConfig({
+      enabled: true, openweather_api_key: "", city_name: "Cobán", lat: 15.47, lon: -90.37,
+      template: "It is %H%:%M% and the temperature is %T% degrees",
+      template_translation: "Son las %H%:%M% y la temperatura es %T% grados",
+      ducking_level: 0.2, fade_duration_ms: 200, bed_filepath: null, bed_volume: 0.3,
+    });
   };
 
 
@@ -580,24 +600,20 @@ export function TimeTempPanel({ onClose }: TimeTempPanelProps) {
       </div>
 
       {/* ─── Bottom Actions Row ─── */}
-      <div className="grid grid-cols-3 gap-3 px-4 py-3 border-t border-studio-border/30">
-        <button onClick={handleSave} disabled={saving}
-          className="flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium rounded bg-studio-accent text-white hover:bg-studio-accent/90 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
-          {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : saved ? <Check className="w-3.5 h-3.5" /> : <span>💾</span>}
-          {saving ? dict.settingsTimeTemp.saving : saved ? dict.settingsTimeTemp.saved : dict.settingsTimeTemp.saveBtn}
-        </button>
-        <button onClick={handleResetDefaults}
-          className="flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium rounded bg-studio-surface-2 text-studio-text-dim border border-studio-border hover:bg-studio-surface-2/80 hover:text-studio-text transition-colors">
-          <span className="text-sm">&#x21BA;</span>
-          {dict.settingsTimeTemp.resetDefaults}
-        </button>
+      <div className="px-4 py-3 border-t border-studio-border/30 space-y-2">
         <button onClick={handleTrigger} disabled={triggering || !enabled}
-          className="flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold rounded transition-all duration-200 bg-amber-500/20 text-amber-400 border border-amber-500/30 hover:bg-amber-500/30 hover:border-amber-500/50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-amber-500/20 disabled:hover:border-amber-500/30">
+          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold rounded transition-all duration-200 bg-amber-500/20 text-amber-400 border border-amber-500/30 hover:bg-amber-500/30 hover:border-amber-500/50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-amber-500/20 disabled:hover:border-amber-500/30">
           {triggering ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> {dict.settingsTimeTemp.generating}</>
             : triggerResult === 'success' ? <><CheckCircle2 className="w-3.5 h-3.5 text-green-400" /> {triggerMessage || '✓ Triggered!'}</>
             : triggerResult === 'error' ? <><AlertCircle className="w-3.5 h-3.5 text-red-400" /> {triggerMessage || 'Failed'}</>
             : <><Mic className="w-3.5 h-3.5" /><Play className="w-3 h-3" /> {dict.settingsTimeTemp.manualTest}</>}
         </button>
+
+        <SettingsSyncBar
+          saving={saving}
+          saved={saved}
+          onRestoreDefaults={handleResetDefaults}
+        />
       </div>
 
       {!enabled && (

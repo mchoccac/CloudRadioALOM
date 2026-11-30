@@ -44,6 +44,7 @@ const BROADCAST_FM_PRESETS = [
 
 export function FxPanel({ onClose }: FxPanelProps) {
   const { dict, t } = useI18n();
+  const [dspEnabled, setDspEnabled] = useState(true);
   const [effects, setEffects] = useState<EffectParam[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -104,24 +105,43 @@ export function FxPanel({ onClose }: FxPanelProps) {
     }
   }, [effects]);
 
-  // Load FX settings from /api/dsp
+  // Load FX settings from /api/settings/fx (includes master dsp_enabled + effects)
   const loadFx = useCallback(async () => {
     try {
       setLoading(true);
       const headers: Record<string, string> = {};
       if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
-      
-      const res = await fetch(`${API_BASE}/api/dsp`, { headers });
+
+      const res = await fetch(`${API_BASE}/api/settings/fx`, { headers });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      setEffects(data || []);
+      setDspEnabled(typeof data.dsp_enabled === 'boolean' ? data.dsp_enabled : true);
+      setEffects(data.effects || []);
       setError(null);
     } catch (e: any) {
       setError(`Error loading FX: ${e.message}`);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [accessToken]);
+
+  const toggleDspMaster = useCallback(async () => {
+    const next = !dspEnabled;
+    setDspEnabled(next);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+      const res = await fetch(`${API_BASE}/api/settings/fx/toggle`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ enabled: next }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (e: any) {
+      setDspEnabled(!next);
+      setError(`Error toggling DSP master: ${e.message}`);
+    }
+  }, [dspEnabled, accessToken]);
 
   useEffect(() => {
     loadFx();
@@ -208,6 +228,7 @@ export function FxPanel({ onClose }: FxPanelProps) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       // data.effects contains the fresh defaults
+      setDspEnabled(true);
       setEffects(data.effects || []);
       setSuccessMsg(dict.settingsFx.resetDoneToast);
       setError(null);
@@ -321,6 +342,28 @@ export function FxPanel({ onClose }: FxPanelProps) {
           {successMsg}
         </div>
       )}
+
+      {/* Master DSP Bypass & Action buttons */}
+      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-studio-surface-2/60 border border-studio-border">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-bold text-studio-text">DSP Master</span>
+          <span className="text-[10px] text-studio-text-dim">
+            {dspEnabled ? 'Active' : 'Bypassed'}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={toggleDspMaster}
+          data-testid="fx-master-toggle"
+          className={`px-3 py-1 rounded-lg text-xs font-bold uppercase tracking-wider transition-all ${
+            dspEnabled
+              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+              : 'bg-studio-surface text-studio-text-dim border border-studio-border'
+          }`}
+        >
+          {dspEnabled ? 'ON' : 'OFF'}
+        </button>
+      </div>
 
       {/* Action buttons */}
       <div className="flex gap-2">

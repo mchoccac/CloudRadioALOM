@@ -40,7 +40,7 @@ docker compose up -d --build --wait backend frontend && \
 
 ## Cobertura de Pruebas (`v2.3.0`)
 
-### `backend-pytest/` (`103 passed`, `7 skipped`, `1 xfailed`, `2 xpassed`)
+### `backend-pytest/` (`109 passed`, `7 skipped`, `1 xfailed`, `2 xpassed`)
 - **Core:** `test_auth.py`, `test_library.py`, `test_queue.py`, `test_websocket.py`
 - **Fase 1 (Cue Points, Auto-Trim & PFL):** `test_cue_pfl.py`
 - **Fase 2 (Auto-DJ Pro & Format Clocks):** `test_auto_dj_pro.py`
@@ -57,8 +57,10 @@ docker compose up -d --build --wait backend frontend && \
 - **Broadcast Pro Parity — Fase 2 (Cabina en Vivo: Auto Intro, Overlay, Mic Bed):** `test_phase8_live_studio.py`
 - **Broadcast Pro Parity — Fase 3 (BPM, Rotación, Smart Playlists y Duplicados):** `test_phase9_library_smart_autodj.py`
 - **Broadcast Pro Parity — Fase 4 (Boletines RSS→TTS, `/embed` y Peticiones):** `test_phase10_bulletins_public_widget.py`
+- **Fase 5 (Micrófono WebRTC Ultra-Baja Latencia & Fallback):** `test_phase11_webrtc_mic.py`
+- **Fase 6 (Arquitectura Multi-Estación Multi-Tenant):** `test_phase12_multi_station.py`
 
-### `playwright-e2e/tests/` (`43/43` pruebas E2E en 30 specs)
+### `playwright-e2e/tests/` (`46` pruebas E2E en 32 specs)
 - **Core (`01`–`08`):** `01-auth-and-lock.spec.ts` a `08-security-regression.spec.ts`
 - **Fase 1:** `09-cue-points-and-pfl.spec.ts`
 - **Fase 2:** `10-auto-dj-pro.spec.ts`
@@ -77,3 +79,5 @@ docker compose up -d --build --wait backend frontend && \
 - **Broadcast Pro Parity — Fase 2 (`28`):** `28-live-studio-routing-and-bed.spec.ts`
 - **Broadcast Pro Parity — Fase 3 (`29`):** `29-smart-playlists-bpm-duplicates.spec.ts`
 - **Broadcast Pro Parity — Fase 4 (`30`):** `30-embed-widget-and-bulletins.spec.ts`
+- **Fase 5 (`31`):** `31-webrtc-mic-fallback.spec.ts`
+- **Fase 6 (`32`):** `32-multi-station.spec.ts`
