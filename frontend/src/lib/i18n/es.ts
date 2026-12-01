@@ -723,6 +723,8 @@ export const es: TranslationDict = {
     scanBpmDesc: 'Detecta el tempo (BPM) de las pistas pendientes en segundo plano para las reglas de separación del Auto-DJ.',
     scanBpmBtn: 'Escanear BPM',
     scanningBpm: 'Escaneando BPM...',
+    lastRun: 'Última ejecución:',
+    neverRun: 'Nunca',
   },
   settingsFx: {
     saveAll: '💾 Guardar Todo',

@@ -8,6 +8,7 @@ import { useToast } from '@/lib/ToastContext';
 import { useI18n } from '@/lib/I18nContext';
 import { RequirePermission } from '@/lib/RequirePermission';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { ListMusic, Clock, Save, FolderOpen, Shuffle, Trash2, Crosshair, Loader2 } from 'lucide-react';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -143,12 +144,16 @@ export function PlaylistQueue({
     <div className="panel h-full flex flex-col relative">
       {/* Header with toolbar */}
       <div className="panel-header flex items-center justify-between">
-        <span>▶️ {dict.playlistQueue.title}</span>
+        <span className="flex items-center gap-1.5">
+          <ListMusic className="w-3.5 h-3.5 text-studio-accent" strokeWidth={1.75} />
+          {dict.playlistQueue.title}
+        </span>
         <div className="flex items-center gap-1.5">
-          <span className="text-[11px] font-mono text-studio-accent/90 bg-studio-surface-2 px-1.5 py-0.5 rounded" data-testid="queue-total-duration">
-            ⏱ {formatTotalDuration(totalRemainingSec)}
+          <span className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-studio-text bg-studio-surface px-1.5 py-0.5 rounded border border-studio-border/60" data-testid="queue-total-duration">
+            <Clock className="w-3 h-3 text-studio-text-dim" strokeWidth={1.75} />
+            {formatTotalDuration(totalRemainingSec)}
           </span>
-          <span className="text-xs font-normal text-studio-text-dim mr-1">
+          <span className="text-[11px] font-normal tabular-nums text-studio-text-dim mr-1">
             {dict.playlistQueue.tracksCount.replace('{count}', String(items.length))}
           </span>
 
@@ -158,10 +163,10 @@ export function PlaylistQueue({
               <RequirePermission permission="manage_playlists">
                 <button
                   onClick={onSavePlaylist}
-                  className="text-[10px] px-1.5 py-0.5 rounded bg-studio-surface-2 text-studio-text-dim hover:text-studio-accent hover:bg-studio-accent/10 transition-colors"
+                  className="p-1 rounded bg-studio-surface text-studio-text-dim hover:text-studio-accent hover:bg-studio-accent/10 border border-studio-border/50 transition-colors"
                   title={dict.playlistQueue.savePlaylist}
                 >
-                  💾
+                  <Save className="w-3.5 h-3.5" strokeWidth={1.75} />
                 </button>
               </RequirePermission>
             )}
@@ -169,10 +174,10 @@ export function PlaylistQueue({
               <RequirePermission permission="edit_queue">
                 <button
                   onClick={onLoadPlaylist}
-                  className="text-[10px] px-1.5 py-0.5 rounded bg-studio-surface-2 text-studio-text-dim hover:text-studio-accent hover:bg-studio-accent/10 transition-colors"
+                  className="p-1 rounded bg-studio-surface text-studio-text-dim hover:text-studio-accent hover:bg-studio-accent/10 border border-studio-border/50 transition-colors"
                   title={dict.playlistQueue.loadPlaylist}
                 >
-                  📂
+                  <FolderOpen className="w-3.5 h-3.5" strokeWidth={1.75} />
                 </button>
               </RequirePermission>
             )}
@@ -180,10 +185,10 @@ export function PlaylistQueue({
               <RequirePermission permission="edit_queue">
                 <button
                   onClick={onShuffle}
-                  className="text-[10px] px-1.5 py-0.5 rounded bg-studio-surface-2 text-studio-text-dim hover:text-studio-accent hover:bg-studio-accent/10 transition-colors"
+                  className="p-1 rounded bg-studio-surface text-studio-text-dim hover:text-studio-accent hover:bg-studio-accent/10 border border-studio-border/50 transition-colors"
                   title={dict.playlistQueue.shuffle}
                 >
-                  🔀
+                  <Shuffle className="w-3.5 h-3.5" strokeWidth={1.75} />
                 </button>
               </RequirePermission>
             )}
@@ -191,10 +196,10 @@ export function PlaylistQueue({
               <RequirePermission permission="edit_queue">
                 <button
                   onClick={() => setConfirmClearOpen(true)}
-                  className="text-[10px] px-1.5 py-0.5 rounded bg-studio-surface-2 text-studio-text-dim hover:text-studio-danger hover:bg-studio-danger/10 transition-colors"
+                  className="p-1 rounded bg-studio-surface text-studio-text-dim hover:text-studio-danger hover:bg-studio-danger/10 border border-studio-border/50 transition-colors"
                   title={dict.playlistQueue.clearQueue}
                 >
-                  🗑
+                  <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
                 </button>
               </RequirePermission>
             )}
@@ -202,13 +207,13 @@ export function PlaylistQueue({
               <button
                 onClick={() => onGenerateTeaser(selectedIndex ?? undefined)}
                 disabled={isGeneratingTeaser}
-                className={`text-[10px] px-1.5 py-0.5 rounded transition-colors ${isGeneratingTeaser
+                className={`p-1 rounded border border-studio-border/50 transition-colors ${isGeneratingTeaser
                   ? 'bg-studio-accent/20 text-studio-accent cursor-wait'
-                  : 'bg-studio-surface-2 text-studio-text-dim hover:text-studio-accent hover:bg-studio-accent/10'
+                  : 'bg-studio-surface text-studio-text-dim hover:text-studio-accent hover:bg-studio-accent/10'
                   }`}
                 title={dict.playlistQueue.generateTeaser}
               >
-                {isGeneratingTeaser ? '⏳' : '🎯'}
+                {isGeneratingTeaser ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5" strokeWidth={1.75} />}
               </button>
             )}
           </div>
@@ -290,10 +295,10 @@ export function PlaylistQueue({
                   onDragEnd={handleDragEnd}
                   onDoubleClick={() => onSelect?.(index)}
                   style={ftColor ? { borderLeftWidth: '3px', borderLeftColor: ftColor } : undefined}
-                  className={`flex items-center gap-3 px-3 py-2 transition-colors cursor-pointer select-none
-                    ${isCurrent ? 'bg-studio-accent/10 border-l-2 border-l-studio-accent' : ''}
+                  className={`flex items-center gap-3 px-3 py-1.5 transition-colors cursor-pointer select-none
+                    ${isCurrent ? 'bg-studio-surface-2/80 border-l-[3px] border-l-studio-accent' : ''}
                     ${selectedIndex === index && !isCurrent ? 'bg-white/5' : ''}
-                    ${isDragging ? 'opacity-50 bg-studio-surface-2' : 'hover:bg-studio-surface-2'}
+                    ${isDragging ? 'opacity-50 bg-studio-surface-2' : 'hover:bg-studio-surface-2/60'}
                     ${isDragOver && (dragIndex === null || dragIndex < index) ? 'border-b-2 border-b-studio-accent' : ''}
                     ${isDragOver && dragIndex !== null && dragIndex > index ? 'border-t-2 border-t-studio-accent' : ''}
                   `}
@@ -331,12 +336,12 @@ export function PlaylistQueue({
 
                   {/* Start Time ETA + Duration */}
                   {etaByIndex[index] && (
-                    <div className={`text-[10px] font-mono shrink-0 px-1.5 py-0.5 rounded ${isCurrent ? 'bg-studio-accent/20 text-studio-accent font-bold' : 'text-studio-text-dim/80'
+                    <div className={`text-[10px] font-mono tabular-nums shrink-0 px-1.5 py-0.5 rounded ${isCurrent ? 'bg-studio-accent/15 text-studio-accent font-bold' : 'text-studio-text-dim/80'
                       }`}>
                       {etaByIndex[index]}
                     </div>
                   )}
-                  <div className="text-xs text-studio-text-dim font-mono shrink-0">
+                  <div className="text-xs text-studio-text-dim font-mono tabular-nums shrink-0">
                     {formatTime(item.duration)}
                   </div>
 

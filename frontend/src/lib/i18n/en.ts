@@ -721,6 +721,8 @@ export const en = {
     scanBpmDesc: 'Detect tempo (BPM) for unanalyzed tracks in the background for Auto-DJ separation rules.',
     scanBpmBtn: 'Scan BPM',
     scanningBpm: 'Scanning BPM...',
+    lastRun: 'Last run:',
+    neverRun: 'Never',
   },
   settingsFx: {
     saveAll: '💾 Save All',

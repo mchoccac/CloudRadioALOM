@@ -8,20 +8,20 @@
   :root,
   html.dark {
     color-scheme: dark;
-    --studio-bg-rgb: 11 13 17;
-    --studio-surface-rgb: 21 24 31;
-    --studio-surface-2-rgb: 31 36 47;
-    --studio-border-rgb: 45 50 62;
-    --studio-text-rgb: 226 232 240;
-    --studio-text-dim-rgb: 148 163 184;
-    --studio-deck-bg-rgb: 17 20 27;
-    --studio-deck-header-rgb: 26 29 36;
-    --studio-waveform-bg-rgb: 11 13 17;
-    --studio-accent-rgb: 6 182 212;
-    --studio-accent-hover-rgb: 34 211 238;
+    --studio-bg-rgb: 15 17 21;
+    --studio-surface-rgb: 22 25 31;
+    --studio-surface-2-rgb: 31 35 43;
+    --studio-border-rgb: 44 49 60;
+    --studio-text-rgb: 229 233 240;
+    --studio-text-dim-rgb: 143 153 170;
+    --studio-deck-bg-rgb: 19 22 28;
+    --studio-deck-header-rgb: 26 30 38;
+    --studio-waveform-bg-rgb: 14 16 20;
+    --studio-accent-rgb: 56 189 248;
+    --studio-accent-hover-rgb: 14 165 233;
     --studio-danger-rgb: 239 68 68;
     --studio-warning-rgb: 245 158 11;
-    --studio-info-rgb: 59 130 246;
+    --studio-info-rgb: 96 165 250;
     --studio-success-rgb: 16 185 129;
 
     --studio-bg: rgb(var(--studio-bg-rgb));
@@ -34,21 +34,21 @@
 
   html.light {
     color-scheme: light;
-    --studio-bg-rgb: 241 245 249;
+    --studio-bg-rgb: 242 244 247;
     --studio-surface-rgb: 255 255 255;
-    --studio-surface-2-rgb: 226 232 240;
-    --studio-border-rgb: 203 213 225;
-    --studio-text-rgb: 15 23 42;
-    --studio-text-dim-rgb: 71 85 105;
+    --studio-surface-2-rgb: 233 237 242;
+    --studio-border-rgb: 207 214 224;
+    --studio-text-rgb: 17 24 39;
+    --studio-text-dim-rgb: 75 85 99;
     --studio-deck-bg-rgb: 255 255 255;
     --studio-deck-header-rgb: 248 250 252;
-    --studio-waveform-bg-rgb: 226 232 240;
-    --studio-accent-rgb: 14 116 144;
-    --studio-accent-hover-rgb: 21 94 117;
+    --studio-waveform-bg-rgb: 233 237 242;
+    --studio-accent-rgb: 2 132 199;
+    --studio-accent-hover-rgb: 3 105 161;
     --studio-danger-rgb: 220 38 38;
-    --studio-warning-rgb: 180 83 9;
-    --studio-info-rgb: 29 78 216;
-    --studio-success-rgb: 4 120 87;
+    --studio-warning-rgb: 217 119 6;
+    --studio-info-rgb: 37 99 235;
+    --studio-success-rgb: 5 150 105;
 
     --studio-bg: rgb(var(--studio-bg-rgb));
     --studio-surface: rgb(var(--studio-surface-rgb));
@@ -94,17 +94,17 @@
 
 @layer components {
   .panel {
-    @apply bg-studio-surface border border-studio-border rounded-lg overflow-hidden;
+    @apply bg-studio-surface border border-studio-border rounded-md overflow-hidden;
   }
 
   .panel-header {
-    @apply px-4 py-2 bg-studio-surface-2 border-b border-studio-border text-sm font-semibold text-studio-text-dim uppercase tracking-wider;
+    @apply px-3 py-1.5 bg-studio-surface-2/80 border-b border-studio-border text-[11px] font-semibold text-studio-text-dim uppercase tracking-wider;
   }
 
   .btn {
-    @apply px-4 py-2 rounded-lg font-medium transition-all duration-150 
+    @apply px-3 py-1.5 rounded-md font-medium transition-colors duration-150 
            disabled:opacity-40 disabled:cursor-not-allowed
-           focus:outline-none focus:ring-2 focus:ring-studio-accent/50;
+           focus:outline-none focus:ring-1 focus:ring-studio-accent/60;
   }
 
   .btn-primary {

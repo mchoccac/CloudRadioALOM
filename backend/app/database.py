@@ -367,6 +367,25 @@ async def init_db() -> None:
         logger.info("Starting Base.metadata.create_all")
         await conn.run_sync(Base.metadata.create_all)
         await _run_schema_migrations(conn)
+        # Enable pg_trgm and GIN trigram indexes on PostgreSQL for fast library search
+        if conn.dialect.name == "postgresql":
+            try:
+                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+                for idx_name, expr in (
+                    ("idx_music_tracks_title_trgm", "lower(coalesce(title, ''))"),
+                    ("idx_music_tracks_artist_trgm", "lower(coalesce(artist, ''))"),
+                    ("idx_music_tracks_filename_trgm", "lower(coalesce(filename, ''))"),
+                    ("idx_music_tracks_album_trgm", "lower(coalesce(album, ''))"),
+                ):
+                    await conn.execute(
+                        text(
+                            f"CREATE INDEX IF NOT EXISTS {idx_name} "
+                            f"ON music_tracks USING gin ({expr} gin_trgm_ops)"
+                        )
+                    )
+                logger.info("PostgreSQL pg_trgm extension and GIN indexes verified")
+            except Exception as e:
+                logger.warning(f"Could not create pg_trgm indexes: {e}")
         logger.info("Finished Base.metadata.create_all")
 
     logger.info("Database tables created/verified successfully")

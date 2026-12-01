@@ -2,6 +2,7 @@
 
 import { useSettings } from '../lib/SettingsContext';
 import { useI18n } from '../lib/I18nContext';
+import { Moon, Sun, HelpCircle, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 
 interface Props {
   onOpenTour: () => void;
@@ -14,22 +15,22 @@ export function StudioUtilityBar({ onOpenTour, panelsCollapsed, onTogglePanels }
   const { language, setLanguage, dict } = useI18n();
 
   return (
-    <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-studio-surface/90 border border-studio-border">
+    <div className="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-studio-surface-2/70 border border-studio-border">
       <button
         type="button"
         data-testid="theme-toggle-btn"
         onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-        className="px-2 py-1 text-[11px] rounded hover:bg-studio-surface-2 text-studio-text transition-colors"
+        className="p-1.5 rounded hover:bg-studio-surface text-studio-text-dim hover:text-studio-text transition-colors"
         title={dict.toggleThemeTitle}
       >
-        {theme === 'dark' ? `🌙 ${dict.darkMode}` : `☀️ ${dict.lightMode}`}
+        {theme === 'dark' ? <Moon className="w-3.5 h-3.5" strokeWidth={1.75} /> : <Sun className="w-3.5 h-3.5" strokeWidth={1.75} />}
       </button>
 
       <button
         type="button"
         data-testid="lang-toggle-btn"
         onClick={() => setLanguage(language === 'en' ? 'es' : 'en')}
-        className="px-2 py-1 text-[11px] font-mono rounded hover:bg-studio-surface-2 text-studio-text transition-colors"
+        className="px-1.5 py-1 text-[11px] font-mono font-medium rounded hover:bg-studio-surface text-studio-text-dim hover:text-studio-text transition-colors"
         title={dict.switchLangTitle}
       >
         {language.toUpperCase()}
@@ -39,20 +40,20 @@ export function StudioUtilityBar({ onOpenTour, panelsCollapsed, onTogglePanels }
         type="button"
         data-testid="tour-launch-btn"
         onClick={onOpenTour}
-        className="px-2 py-1 text-[11px] rounded hover:bg-studio-surface-2 text-studio-accent transition-colors"
+        className="p-1.5 rounded hover:bg-studio-surface text-studio-text-dim hover:text-studio-accent transition-colors"
         title={dict.takeTour}
       >
-        ? {dict.takeTour}
+        <HelpCircle className="w-3.5 h-3.5" strokeWidth={1.75} />
       </button>
 
       <button
         type="button"
         data-testid="toggle-panels-btn"
         onClick={onTogglePanels}
-        className="px-2 py-1 text-[11px] rounded hover:bg-studio-surface-2 text-studio-text-dim hover:text-studio-text transition-colors"
+        className="p-1.5 rounded hover:bg-studio-surface text-studio-text-dim hover:text-studio-text transition-colors"
         title={panelsCollapsed ? dict.expandPanels : dict.collapsePanels}
       >
-        {panelsCollapsed ? '◧' : '◨'}
+        {panelsCollapsed ? <PanelLeftOpen className="w-3.5 h-3.5" strokeWidth={1.75} /> : <PanelLeftClose className="w-3.5 h-3.5" strokeWidth={1.75} />}
       </button>
     </div>
   );

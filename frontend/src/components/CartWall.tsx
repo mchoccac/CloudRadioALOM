@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { useI18n } from '../lib/I18nContext';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { LayoutGrid } from 'lucide-react';
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -343,10 +344,13 @@ export function CartWall({ onPlay }: Props) {
   const cells = config?.cells || createEmptyGrid(gridSize.rows, gridSize.cols);
 
   return (
-    <div data-tour="cart-wall" className="panel flex flex-col">
+    <div data-tour="cart-wall" className="panel flex-1 min-h-0 flex flex-col">
       {/* Header */}
       <div className="panel-header flex items-center justify-between gap-2">
-        <span>🎛️ {dict.cartWall.title}</span>
+        <span className="flex items-center gap-1.5">
+          <LayoutGrid className="w-3.5 h-3.5 text-studio-accent" strokeWidth={1.75} />
+          {dict.cartWall.title}
+        </span>
         <div className="flex items-center gap-1.5">
           {configs.length > 1 && (
             <div className="flex items-center gap-1">
@@ -427,15 +431,12 @@ export function CartWall({ onPlay }: Props) {
       />
 
       {/* Cart Grid */}
-      <div
-        className="overflow-y-auto p-2"
-        style={{ maxHeight: `${gridSize.rows * 74 + 16}px` }}
-      >
+      <div className="flex-1 overflow-y-auto p-2">
         <div
-          className="grid gap-2"
+          className="grid gap-1.5"
           style={{
             gridTemplateColumns: `repeat(${gridSize.cols}, 1fr)`,
-            gridAutoRows: `minmax(72px, 1fr)`,
+            gridAutoRows: `minmax(68px, 1fr)`,
           }}
         >
           {cells.map((cell, index) => {
@@ -446,22 +447,27 @@ export function CartWall({ onPlay }: Props) {
             return (
               <motion.div
                 key={cell.id}
-                whileTap={isAssigned ? { scale: 0.92 } : undefined}
-                whileHover={isAssigned ? { scale: 1.02 } : undefined}
+                whileTap={isAssigned ? { scale: 0.96 } : undefined}
                 className={`
                   group relative flex flex-col items-center justify-center min-w-0
-                  rounded-xl border-2 cursor-pointer
-                  transition-colors duration-150 select-none shadow-md
-                  min-h-[72px]
-                  ${isDragOver ? 'scale-105 ring-2 ring-studio-accent' : ''}
-                  ${isPlaying ? 'scale-95 ring-2 ring-white/50 shadow-[inset_0_0_20px_rgba(255,255,255,0.3)]' : ''}
-                  ${isAssigned ? '' : 'border-dashed opacity-60 hover:opacity-100'}
+                  rounded-md border cursor-pointer
+                  transition-colors duration-150 select-none
+                  min-h-[68px] px-1.5
+                  ${isDragOver ? 'ring-2 ring-studio-accent border-studio-accent' : ''}
+                  ${isPlaying ? 'ring-1 ring-white/60 bg-studio-surface-2' : ''}
+                  ${isAssigned
+                    ? 'bg-studio-surface-2/70 hover:bg-studio-surface-2 border-studio-border'
+                    : 'bg-studio-bg/40 border-dashed border-studio-border/60 text-studio-text-dim/50 hover:border-studio-border hover:text-studio-text-dim'}
                 `}
-                style={{
-                  backgroundColor: `${cell.color}15`,
-                  borderColor: isPlaying ? cell.color : isDragOver ? '#60a5fa' : `${cell.color}30`,
-                  color: cell.color,
-                }}
+                style={
+                  isAssigned
+                    ? {
+                        borderTopWidth: '3px',
+                        borderTopColor: cell.color,
+                        borderColor: isPlaying ? cell.color : isDragOver ? '#38bdf8' : undefined,
+                      }
+                    : undefined
+                }
                 onClick={() => {
                   if (isAssigned) handlePlay(cell);
                 }}

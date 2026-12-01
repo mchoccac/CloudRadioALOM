@@ -157,15 +157,7 @@ async def lifespan(app: FastAPI):
             )
             db_events = result.scalars().all()
             for db_event in db_events:
-                scheduler.add_one_time_event(
-                    name=db_event.name,
-                    filename=db_event.filename or "",
-                    scheduled_at=db_event.scheduled_at,
-                    overlay=db_event.overlay,
-                    intro_file=db_event.intro_file,
-                    outro_file=db_event.outro_file,
-                    end_date=db_event.end_date,
-                )
+                scheduler.register_db_event(db_event)
 
             # Load recurring events (with days_of_week, no scheduled_at)
             result2 = await session.execute(
@@ -177,31 +169,7 @@ async def lifespan(app: FastAPI):
             )
             recurring_events = result2.scalars().all()
             for db_event in recurring_events:
-                se = SchedulerEventSchema(
-                    id=db_event.id,
-                    name=db_event.name,
-                    action=db_event.action,
-                    filename=db_event.filename,
-                    hour=db_event.hour,
-                    minute=db_event.minute,
-                    second=db_event.second,
-                    days_of_week=[i for i, c in enumerate(db_event.days_of_week) if c == '1'],
-                    overlay=db_event.overlay,
-                    enabled=db_event.enabled,
-                    insert_position=db_event.insert_position,
-                    run_immediately=db_event.run_immediately,
-                    pause_playlist=db_event.pause_playlist,
-                    playlist_volume=db_event.playlist_volume,
-                    shuffle_before_insert=db_event.shuffle_before_insert,
-                    do_not_run_if_stopped=db_event.do_not_run_if_stopped,
-                    repeat_interval_min=db_event.repeat_interval_min,
-                    repeat_count=db_event.repeat_count,
-                    intro_file=db_event.intro_file,
-                    outro_file=db_event.outro_file,
-                    trigger_type=db_event.trigger_type,
-                    dtmf_sequence=db_event.dtmf_sequence,
-                )
-                scheduler.add_event(se)
+                scheduler.register_db_event(db_event)
 
             logger.info(f"Loaded {len(db_events)} one-time + {len(recurring_events)} recurring events from database")
             # Load silence settings from database and apply to engine
@@ -368,10 +336,24 @@ async def lifespan(app: FastAPI):
         logger.error(f"Failed to start RSS Fetcher worker: {e}")
         app.state.rss_fetcher_task = None
 
+    # ─── Auto-resume interrupted library/LUFS/BPM scans ────────────
+    try:
+        from app.api.library import resume_interrupted_scans
+        await resume_interrupted_scans()
+    except Exception as e:
+        logger.error(f"Failed to auto-resume interrupted scans: {e}")
+
     yield
 
     # Shutdown
     logger.info("Shutting down Cloud Radio ALOM...")
+
+    # Cancel active library/LUFS/BPM scans cleanly (keeping DB state for resume)
+    try:
+        from app.api.library import cancel_active_scans
+        await cancel_active_scans()
+    except Exception as e:
+        logger.error(f"Error cancelling active scans on shutdown: {e}")
     
     # Cancel worker & telemetry tasks
     worker_task.cancel()

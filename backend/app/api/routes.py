@@ -476,7 +476,8 @@ async def list_audio_files():
     if not audio_dir.exists():
         return {"files": []}
 
-    supported_extensions = {'.mp3', '.wav', '.flac', '.ogg', '.m4a', '.aac', '.wma'}
+    from app.services.library_scanner import ALL_SUPPORTED_EXTENSIONS
+    supported_extensions = ALL_SUPPORTED_EXTENSIONS
     files = []
     for f in sorted(audio_dir.iterdir()):
         if f.suffix.lower() in supported_extensions and f.is_file():
@@ -498,7 +499,8 @@ async def upload_audio_file(file: UploadFile = File(...)):
         audio_dir.mkdir(parents=True, exist_ok=True)
 
     # Validate extension
-    supported_extensions = {'.mp3', '.wav', '.flac', '.ogg', '.m4a', '.aac', '.wma', '.opus'}
+    from app.services.library_scanner import ALL_SUPPORTED_EXTENSIONS
+    supported_extensions = ALL_SUPPORTED_EXTENSIONS
     ext = Path(file.filename).suffix.lower() if file.filename else ''
     if ext not in supported_extensions:
         raise HTTPException(
@@ -658,45 +660,7 @@ async def create_scheduler_event(request: SchedulerEventCreate, session: AsyncSe
 
         # Also register in the in-memory scheduler so it runs automatically
         scheduler = get_scheduler()
-        if event.scheduled_at:
-            scheduler.add_one_time_event(
-                name=event.name,
-                filename=event.filename or "",
-                scheduled_at=event.scheduled_at,
-                overlay=event.overlay,
-                intro_file=event.intro_file,
-                outro_file=event.outro_file,
-                end_date=event.end_date,
-                event_id=event.id,
-            )
-        elif event.days_of_week and event.days_of_week != "0000000":
-            # Recurring event
-            from app.models.schemas import SchedulerEvent as SchedulerEventSchema
-            se = SchedulerEventSchema(
-                id=event.id,
-                name=event.name,
-                action=event.action,
-                filename=event.filename,
-                hour=event.hour,
-                minute=event.minute,
-                second=event.second,
-                days_of_week=[i for i, c in enumerate(event.days_of_week) if c == '1'],
-                overlay=event.overlay,
-                enabled=event.enabled,
-                insert_position=event.insert_position,
-                run_immediately=event.run_immediately,
-                pause_playlist=event.pause_playlist,
-                playlist_volume=event.playlist_volume,
-                shuffle_before_insert=event.shuffle_before_insert,
-                do_not_run_if_stopped=event.do_not_run_if_stopped,
-                repeat_interval_min=event.repeat_interval_min,
-                repeat_count=event.repeat_count,
-                intro_file=event.intro_file,
-                outro_file=event.outro_file,
-                trigger_type=event.trigger_type,
-                dtmf_sequence=event.dtmf_sequence,
-            )
-            scheduler.add_event(se)
+        scheduler.register_db_event(event)
 
         return event
     except HTTPException:
@@ -814,36 +778,9 @@ async def update_scheduler_event(event_id: str, request: SchedulerEventUpdate, s
         await session.refresh(event)
         logger.info(f"Scheduler event updated: {event.name} ({event_id})")
 
-        # Re-register in the in-memory scheduler (remove old, add updated)
+        # Re-register in the in-memory scheduler preserving all fields
         scheduler = get_scheduler()
-        scheduler.remove_event(event_id)
-        if event.scheduled_at:
-            scheduler.add_one_time_event(
-                name=event.name,
-                filename=event.filename or "",
-                scheduled_at=event.scheduled_at,
-                overlay=event.overlay,
-                intro_file=event.intro_file,
-                outro_file=event.outro_file,
-                end_date=event.end_date,
-                event_id=event.id,
-            )
-        elif event.days_of_week and event.days_of_week != "0000000":
-            # Recurring event - add via schema
-            from app.models.schemas import SchedulerEvent as SchedulerEventSchema
-            se = SchedulerEventSchema(
-                id=event.id,
-                name=event.name,
-                action=event.action,
-                filename=event.filename,
-                hour=event.hour,
-                minute=event.minute,
-                second=event.second,
-                days_of_week=[i for i, c in enumerate(event.days_of_week) if c == '1'],
-                overlay=event.overlay,
-                enabled=event.enabled,
-            )
-            scheduler.add_event(se)
+        scheduler.register_db_event(event)
 
         return event
     except HTTPException:

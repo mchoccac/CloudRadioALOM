@@ -22,6 +22,7 @@ import { SchedulerEvent, AudioFile } from '../lib/types';
 import { useConfirmDialog } from './ConfirmDialog';
 import { useToast } from '../lib/ToastContext';
 import { useI18n } from '../lib/I18nContext';
+import { CalendarClock, Plus } from 'lucide-react';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -986,18 +987,22 @@ export function SchedulerPanel() {
     <div data-tour="scheduler" className="panel h-full flex flex-col">
       {/* Header */}
       <div className="panel-header flex items-center justify-between">
-        <span>📢 {dict.schedulerPanel.title}</span>
+        <span className="flex items-center gap-1.5">
+          <CalendarClock className="w-3.5 h-3.5 text-studio-accent" strokeWidth={1.75} />
+          {dict.schedulerPanel.title}
+        </span>
         <div className="flex items-center gap-2">
-          <span className="text-xs font-normal text-studio-text-dim">
+          <span className="text-[11px] font-normal tabular-nums text-studio-text-dim">
             {dict.schedulerPanel.eventsCount.replace('{count}', String(upcomingEvents.length + recurringEvents.length + dtmfEvents.length))}
           </span>
           <button
             onClick={() => { setEditEvent(null); setShowModal(true); }}
-            className="text-xs px-2 py-1 rounded bg-studio-accent/20 text-studio-accent border border-studio-accent/30
-                       hover:bg-studio-accent/30 transition-colors"
+            className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-studio-accent/15 text-studio-accent border border-studio-accent/30
+                       hover:bg-studio-accent/25 transition-colors"
             title={dict.schedulerPanel.addTitle}
           >
-            {dict.schedulerPanel.addBtn}
+            <Plus className="w-3 h-3" strokeWidth={2} />
+            {dict.schedulerPanel.addBtn.replace(/^\+\s*/, '')}
           </button>
         </div>
       </div>

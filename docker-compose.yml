@@ -80,6 +80,9 @@ services:
       - ./backend:/app
       - ./tts_models:/usr/share/piper/voices
       - ${EXTRA_MUSIC_DIR:-./audio}:/musica:ro
+      - ${EXTRA_VIDEO_DIR:-./audio}:/mivideo:ro
+      - ${EXTRA_KARAOKE_DIR:-./audio}:/karaoke:ro
+      - ${EXTRA_DWHELPER_DIR:-./audio}:/dwhelper:ro
 
     depends_on:
       db:

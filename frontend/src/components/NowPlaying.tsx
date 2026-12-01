@@ -259,39 +259,39 @@ export function NowPlaying({ status: propStatus, onSeek, onPlay, onPause, onStop
         )}
       </div>
 
-      <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-        {/* Track info + time */}
+      <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
+        {/* Track info + Telemetry strip */}
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0 flex-1">
-            <h2 className="text-2xl font-black text-studio-text truncate drop-shadow-sm">
+            <h2 className="text-xl font-bold text-studio-text truncate leading-tight">
               {status.track_name || dict.nowPlaying.noMediaLoaded}
             </h2>
             {status.artist && (
-              <p className="text-sm font-medium text-studio-accent truncate mt-0.5">{status.artist}</p>
+              <p className="text-xs font-medium text-studio-text-dim truncate mt-0.5">{status.artist}</p>
             )}
           </div>
 
-          <div className="flex items-center gap-5 shrink-0 bg-studio-waveform-bg px-6 py-3 rounded-lg border border-studio-border shadow-inner relative">
+          <div className="flex items-center gap-4 shrink-0 pl-4 border-l border-studio-border relative">
             <div className="text-right">
-              <div className="text-4xl font-mono font-bold text-studio-accent drop-shadow-[0_0_12px_rgba(6,182,212,0.6)] tracking-tight">
+              <div className="text-3xl font-mono font-bold tabular-nums text-studio-text tracking-tight leading-none">
                 {formatTime(status.position)}
               </div>
-              <div className="text-sm text-studio-text-dim font-mono mt-0.5 text-right font-medium flex items-center justify-end gap-2">
+              <div className="text-xs text-studio-text-dim font-mono tabular-nums mt-1 flex items-center justify-end gap-2">
                 {endEtaStr && (
                   <span data-testid="track-end-eta" className="text-[11px] text-studio-text-dim/80">
                     → {endEtaStr}
                   </span>
                 )}
-                <span>{formatRemaining(status.duration, status.position)}</span>
+                <span className="text-amber-400 font-semibold">{formatRemaining(status.duration, status.position)}</span>
               </div>
             </div>
 
             {/* VU Meter Container */}
             <div
-              className="flex flex-col items-center gap-1 cursor-pointer hover:opacity-80 transition-opacity relative group"
+              className="flex flex-col items-center gap-0.5 cursor-pointer hover:opacity-85 transition-opacity relative group pl-3 border-l border-studio-border"
               onClick={() => setIsVuPopoverOpen(true)}
             >
-              <div className="px-1">
+              <div className="px-0.5">
                 <VuMeterDisplay
                   vuLevel={status.vu_level}
                   vuLeft={status.vu_left}
@@ -300,9 +300,7 @@ export function NowPlaying({ status: propStatus, onSeek, onPlay, onPause, onStop
                   momentaryLufs={status.momentary_lufs}
                 />
               </div>
-              <div className="flex items-center gap-1 mt-2.5">
-                <span className="text-[10px] font-mono text-studio-text-dim tracking-wider group-hover:text-studio-accent transition-colors uppercase">{dict.nowPlaying.vuMeter}</span>
-              </div>
+              <span className="text-[9px] font-mono text-studio-text-dim tracking-wider group-hover:text-studio-accent transition-colors uppercase mt-1">{dict.nowPlaying.vuMeter}</span>
             </div>
 
             {/* Popover */}
@@ -367,9 +365,9 @@ export function NowPlaying({ status: propStatus, onSeek, onPlay, onPause, onStop
             </div>
           )}
 
-          <div className="relative h-14 bg-studio-surface-2 rounded-md overflow-hidden shadow-inner border border-studio-border">
+          <div className="relative h-12 bg-studio-surface-2 rounded-md overflow-hidden border border-studio-border">
             {/* Background */}
-            <div className="absolute inset-0 bg-studio-waveform-bg/80" />
+            <div className="absolute inset-0 bg-studio-waveform-bg" />
 
             {/* Waveform peaks */}
             <WaveformDisplay peaks={peaks} progressPct={displayProgress} />
@@ -378,39 +376,33 @@ export function NowPlaying({ status: propStatus, onSeek, onPlay, onPause, onStop
           {/* Hover line */}
           {hoverPosition !== null && !isDragging && (
             <div
-              className="absolute top-0 bottom-0 w-0.5 bg-white/40 z-10 pointer-events-none shadow-[0_0_8px_rgba(255,255,255,0.6)]"
+              className="absolute top-0 bottom-0 w-0.5 bg-white/50 z-10 pointer-events-none"
               style={{ left: `${hoverPct}%` }}
             />
           )}
 
           {/* Progress bar */}
           <div
-            className="absolute left-0 bottom-0 top-auto h-1 rounded-full overflow-hidden group-hover:h-[6px] transition-all duration-300 ease-out z-10"
+            className="absolute left-0 bottom-0 top-auto h-1 rounded-full overflow-hidden group-hover:h-[5px] transition-all duration-200 ease-out z-10 bg-studio-accent"
             style={{
               width: `${displayProgress}%`,
-              background: 'linear-gradient(90deg, #10B981, #06B6D4)',
-              boxShadow: '0 0 10px rgba(16, 185, 129, 0.4), 0 0 20px rgba(6, 182, 212, 0.4)',
               transform: 'translateY(0px)',
             }}
-          >
-            <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/40 to-transparent animate-shimmer" />
-          </div>
+          />
 
           {/* Thumb */}
           <div
             ref={thumbRef}
-            className={`absolute top-1/2 w-3 h-3 rounded-full z-20
-                       bg-white border-2 border-cyan-400 shadow-[0_0_12px_rgba(6,182,212,0.8)]
+            className={`absolute top-1/2 w-2.5 h-2.5 rounded-full z-20
+                       bg-white border-2 border-studio-accent
                        transition-transform duration-150 ease-out
                        ${isDragging ? 'scale-150' : 'scale-0 group-hover:scale-125'}
                      `}
             style={{
-              left: `calc(${displayProgress}% - 6px)`,
+              left: `calc(${displayProgress}% - 5px)`,
               transform: `translateY(2px) scale(${isDragging ? 1.5 : 1})`,
             }}
-          >
-            <div className="absolute inset-[3px] rounded-full bg-cyan-400" />
-          </div>
+          />
 
           {/* Ripple effect */}
           {ripple && (
@@ -439,72 +431,61 @@ export function NowPlaying({ status: propStatus, onSeek, onPlay, onPause, onStop
         </div>
 
         {/* Transport Controls + MIC */}
-        <div className="flex items-center justify-center gap-3 pt-1">
-          <div className="flex items-center gap-3">
+        <div className="flex items-center justify-between gap-3 pt-0.5">
+          <div className="flex items-center gap-2">
             {/* Stop */}
-            <motion.button
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.9 }}
+            <button
               onClick={wrapAction(onStop)}
               disabled={!canControlPlayback || isProcessing}
-              className={`w-9 h-9 flex items-center justify-center rounded-full bg-studio-deck-header border border-studio-border
-                         text-studio-danger shadow-sm
-                         hover:bg-studio-danger/10 hover:border-studio-danger/50 hover:shadow-[0_0_15px_rgba(239,68,68,0.4)]
+              className={`w-9 h-9 flex items-center justify-center rounded-md bg-studio-surface-2 border border-studio-border
+                         text-red-400 hover:bg-red-500/15 hover:border-red-500/40
                          transition-colors ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
               title={dict.nowPlaying.stopTitle}
             >
               <Square className="w-4 h-4 fill-current" />
-            </motion.button>
+            </button>
 
             {/* Previous */}
-            <motion.button
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.9 }}
+            <button
               onClick={wrapAction(onPrev)}
               disabled={!canControlPlayback || isProcessing}
-              className={`w-9 h-9 flex items-center justify-center rounded-full bg-studio-deck-header border border-studio-border
-                         text-studio-text-dim shadow-sm
-                         hover:text-studio-text hover:border-studio-text-dim/50
+              className={`w-9 h-9 flex items-center justify-center rounded-md bg-studio-surface-2 border border-studio-border
+                         text-studio-text-dim hover:text-studio-text hover:border-studio-text-dim/50
                          transition-colors ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
               title={dict.nowPlaying.prevTitle}
             >
               <SkipBack className="w-4 h-4 fill-current" />
-            </motion.button>
+            </button>
 
             {/* Play/Pause */}
-            <motion.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}>
-              <button
-                onClick={wrapAction(status.is_playing ? onPause : handlePlay)}
-                disabled={!canControlPlayback || isProcessing}
-                className={`relative w-12 h-12 flex items-center justify-center rounded-full shadow-md
-                            transition-all duration-300 ${status.is_playing
-                    ? 'bg-gradient-to-br from-studio-warning/20 to-studio-deck-header text-studio-warning border-2 border-studio-warning shadow-[0_0_25px_rgba(245,158,11,0.5)]'
-                    : 'bg-gradient-to-br from-studio-accent/20 to-studio-deck-header text-studio-accent border-2 border-studio-accent shadow-[0_0_25px_rgba(6,182,212,0.5)]'
-                  } ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
-                title={status.is_playing ? dict.nowPlaying.pauseTitle : dict.nowPlaying.playTitle}
-              >
-                {status.is_playing ? (
-                  <Pause className="w-5 h-5 fill-current" />
-                ) : (
-                  <Play className="w-5 h-5 fill-current ml-0.5" />
-                )}
-              </button>
-            </motion.div>
+            <button
+              onClick={wrapAction(status.is_playing ? onPause : handlePlay)}
+              disabled={!canControlPlayback || isProcessing}
+              className={`w-11 h-9 flex items-center justify-center rounded-md border font-semibold
+                          transition-colors ${status.is_playing
+                  ? 'bg-amber-500/15 text-amber-400 border-amber-500/50 hover:bg-amber-500/25'
+                  : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/50 hover:bg-emerald-500/25'
+                } ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
+              title={status.is_playing ? dict.nowPlaying.pauseTitle : dict.nowPlaying.playTitle}
+            >
+              {status.is_playing ? (
+                <Pause className="w-4 h-4 fill-current" />
+              ) : (
+                <Play className="w-4 h-4 fill-current ml-0.5" />
+              )}
+            </button>
 
             {/* Next */}
-            <motion.button
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.9 }}
+            <button
               onClick={wrapAction(onNext)}
               disabled={!canControlPlayback || isProcessing}
-              className={`w-9 h-9 flex items-center justify-center rounded-full bg-studio-deck-header border border-studio-border
-                         text-studio-accent shadow-sm
-                         hover:bg-studio-accent/10 hover:border-studio-accent/50 hover:shadow-[0_0_15px_rgba(6,182,212,0.4)]
+              className={`w-9 h-9 flex items-center justify-center rounded-md bg-studio-surface-2 border border-studio-border
+                         text-studio-text-dim hover:text-studio-accent hover:border-studio-accent/50
                          transition-colors ${!canControlPlayback || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
               title={dict.nowPlaying.nextTitle}
             >
               <SkipForward className="w-4 h-4 fill-current" />
-            </motion.button>
+            </button>
           </div>
 
           {/* MIC Button */}

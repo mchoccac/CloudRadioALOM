@@ -8,20 +8,31 @@ interface Props {
   onClose: () => void;
 }
 
-export function LibrarySettingsPanel({ onClose }: Props) {
-  const { dict, t } = useI18n();
+export function LibrarySettingsPanel({ onClose: _onClose }: Props) {
+  const { dict } = useI18n();
   const [isScanning, setIsScanning] = useState(false);
   const [scanPaths, setScanPaths] = useState('');
+  const [scanProgress, setScanProgress] = useState<{ total: number; scanned: number } | null>(null);
+  const [scanLastRun, setScanLastRun] = useState<{ startedAt?: string | null; completedAt?: string | null }>({});
 
   // ─── LUFS state ─────────────────────────────────────────────────────
   const [isLufsScanning, setIsLufsScanning] = useState(false);
   const [targetLufs, setTargetLufs] = useState(-16.0);
   const [lufsStatusMessage, setLufsStatusMessage] = useState<string | null>(null);
   const [lufsProgress, setLufsProgress] = useState<{ total: number; analyzed: number } | null>(null);
+  const [lufsLastRun, setLufsLastRun] = useState<{ startedAt?: string | null; completedAt?: string | null }>({});
   const [maxWorkers, setMaxWorkers] = useState(4);
   const [isBpmScanning, setIsBpmScanning] = useState(false);
   const [bpmProgress, setBpmProgress] = useState<{ total: number; analyzed: number } | null>(null);
+  const [bpmLastRun, setBpmLastRun] = useState<{ startedAt?: string | null; completedAt?: string | null }>({});
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const formatLastRun = (run: { startedAt?: string | null; completedAt?: string | null }) => {
+    const iso = run.completedAt || run.startedAt;
+    if (!iso) return dict.settingsLibrary.neverRun;
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? dict.settingsLibrary.neverRun : d.toLocaleString();
+  };
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -38,7 +49,16 @@ export function LibrarySettingsPanel({ onClose }: Props) {
         const res = await fetch(`${apiBase}/api/library/scan/status`);
         if (res.ok) {
           const data = await res.json();
-          setIsScanning(data.is_scanning);
+          setIsScanning(Boolean(data.is_scanning));
+          if (data.total > 0) {
+            setScanProgress({ total: data.total, scanned: data.scanned || 0 });
+          } else if (!data.is_scanning) {
+            setScanProgress(null);
+          }
+          setScanLastRun({
+            startedAt: data.last_started_at ?? null,
+            completedAt: data.last_completed_at ?? null,
+          });
           if (initialLoadScan) {
             // Check strictly against undefined/null so empty string is preserved
             if (data.scan_paths !== undefined && data.scan_paths !== null) {
@@ -59,10 +79,14 @@ export function LibrarySettingsPanel({ onClose }: Props) {
         const res = await fetch(`${apiBase}/api/library/scan-lufs/status`);
         if (res.ok) {
           const data = await res.json();
-          setIsLufsScanning(data.is_scanning);
+          setIsLufsScanning(Boolean(data.is_scanning));
           if (data.total > 0) {
             setLufsProgress({ total: data.total, analyzed: data.analyzed });
           }
+          setLufsLastRun({
+            startedAt: data.last_started_at ?? null,
+            completedAt: data.last_completed_at ?? null,
+          });
           // Sincronizar max_workers persistido desde la DB (solo en primera carga)
           if (initialLoadLufs && data.max_workers > 0) {
             setMaxWorkers(data.max_workers);
@@ -98,6 +122,10 @@ export function LibrarySettingsPanel({ onClose }: Props) {
           if (data.total > 0) {
             setBpmProgress({ total: data.total, analyzed: data.analyzed });
           }
+          setBpmLastRun({
+            startedAt: data.last_started_at ?? null,
+            completedAt: data.last_completed_at ?? null,
+          });
         }
       } catch {}
     };
@@ -150,31 +178,26 @@ export function LibrarySettingsPanel({ onClose }: Props) {
         body: JSON.stringify({ paths: scanPaths }),
       });
 
-      let totalAdded = 0;
-      let totalUpdated = 0;
-
-      for (const path of pathsToScan) {
-        const res = await fetch(`${apiBase}/api/library/scan`, { 
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            path: path,
-            recursive: true,
-            file_types: ['.mp3', '.flac', '.ogg', '.wav', '.m4a', '.aac', '.opus'],
-          }),
-        });
-        if (!res.ok) throw new Error(`Scan failed for path: ${path}`);
-        const data = await res.json();
-        totalAdded += (data.added || 0);
-        totalUpdated += (data.updated || 0);
-      }
-      showToast(`Scan complete! ${totalAdded} added, ${totalUpdated} updated.`);
+      const res = await fetch(`${apiBase}/api/library/scan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: pathsToScan.join(', '),
+          recursive: true,
+          background: true,
+          file_types: [
+            '.mp3', '.flac', '.ogg', '.wav', '.m4a', '.aac', '.opus', '.wma',
+            '.mp4', '.avi', '.webm', '.flv', '.mkv', '.mpg', '.mpeg',
+            '.dat', '.wmv', '.divx', '.vob', '.m4v', '.mov',
+          ],
+        }),
+      });
+      if (!res.ok) throw new Error('Failed to start library scan');
+      showToast(dict.settingsLibrary.scanning);
     } catch (err) {
       console.error('Scan error:', err);
-      showToast('Failed to start library scan.');
-    } finally {
       setIsScanning(false);
-      onClose();
+      showToast(dict.settingsLibrary.scanFailedToast);
     }
   };
 
@@ -252,6 +275,9 @@ export function LibrarySettingsPanel({ onClose }: Props) {
               <p className="text-xs text-studio-text-dim leading-relaxed">
                 {dict.settingsLibrary.fullScanDesc}
               </p>
+              <p className="text-[11px] text-studio-text-dim">
+                {dict.settingsLibrary.lastRun} <span className="text-studio-text">{formatLastRun(scanLastRun)}</span>
+              </p>
             </div>
             
             <div className="flex flex-col gap-2">
@@ -292,6 +318,21 @@ export function LibrarySettingsPanel({ onClose }: Props) {
               {isScanning ? dict.settingsLibrary.scanning : dict.settingsLibrary.scanNow}
             </button>
             </div>
+
+            {isScanning && scanProgress && scanProgress.total > 0 && (
+              <div className="flex flex-col gap-1.5">
+                <div className="flex justify-between text-xs text-studio-text-dim">
+                  <span>{scanProgress.scanned.toLocaleString()} / {scanProgress.total.toLocaleString()} tracks</span>
+                  <span>{Math.round((scanProgress.scanned / scanProgress.total) * 100)}%</span>
+                </div>
+                <div className="w-full h-2 bg-studio-surface-2 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-studio-accent to-studio-info rounded-full transition-all duration-500 ease-out"
+                    style={{ width: `${(scanProgress.scanned / scanProgress.total) * 100}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -314,6 +355,9 @@ export function LibrarySettingsPanel({ onClose }: Props) {
               <h4 className="text-sm font-medium text-studio-text">{dict.settingsLibrary.scanLufsTitle}</h4>
               <p className="text-xs text-studio-text-dim leading-relaxed">
                 {dict.settingsLibrary.scanLufsDesc}
+              </p>
+              <p className="text-[11px] text-studio-text-dim">
+                {dict.settingsLibrary.lastRun} <span className="text-studio-text">{formatLastRun(lufsLastRun)}</span>
               </p>
             </div>
 
@@ -431,6 +475,9 @@ export function LibrarySettingsPanel({ onClose }: Props) {
                 <div>
                   <h4 className="font-medium text-studio-text text-sm">{dict.settingsLibrary.scanBpmTitle}</h4>
                   <p className="text-xs text-studio-text-dim mt-0.5">{dict.settingsLibrary.scanBpmDesc}</p>
+                  <p className="text-[11px] text-studio-text-dim mt-1">
+                    {dict.settingsLibrary.lastRun} <span className="text-studio-text">{formatLastRun(bpmLastRun)}</span>
+                  </p>
                 </div>
                 <button
                   type="button"

@@ -129,7 +129,7 @@ class BPMScanner:
 
         async with self._session_factory() as db:
             res = await db.execute(
-                select(MusicTrack).where((MusicTrack.bpm_detected == False) | (MusicTrack.bpm <= 0))
+                select(MusicTrack).where(MusicTrack.bpm_detected == False)
             )
             tracks = res.scalars().all()
             self._total = len(tracks)
@@ -138,13 +138,21 @@ class BPMScanner:
                 return
 
             loop = asyncio.get_running_loop()
-            with ThreadPoolExecutor(max_workers=self._max_workers) as pool:
-                for t in tracks:
-                    bpm = await loop.run_in_executor(pool, detect_bpm, t.filepath)
-                    if bpm > 0:
-                        t.bpm = bpm
-                    t.bpm_detected = True
-                    self._analyzed += 1
-                    if self._analyzed % 10 == 0:
-                        await db.commit()
-            await db.commit()
+            try:
+                with ThreadPoolExecutor(max_workers=self._max_workers) as pool:
+                    for t in tracks:
+                        bpm = await loop.run_in_executor(pool, detect_bpm, t.filepath)
+                        if bpm > 0:
+                            t.bpm = bpm
+                        t.bpm_detected = True
+                        self._analyzed += 1
+                        if self._analyzed % 10 == 0:
+                            await db.commit()
+                await db.commit()
+            except asyncio.CancelledError:
+                logger.info(f"BPM scan cancelled at {self._analyzed}/{self._total}; committing current batch...")
+                try:
+                    await db.commit()
+                except Exception as e:
+                    logger.warning(f"Failed to commit partial BPM batch: {e}")
+                raise

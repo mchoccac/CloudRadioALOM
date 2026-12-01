@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { HookEditorPanel } from './HookEditorPanel';
 import { useI18n } from '@/lib/I18nContext';
 import { useSettings } from '@/lib/SettingsContext';
+import { Library, CopyCheck, BarChart3 } from 'lucide-react';
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -24,7 +25,6 @@ interface MusicTrack {
   year: string;
   genre: string;
   duration: number;
-  bpm?: number;
   rotation_tier?: string;
   bitrate: number;
   sample_rate: number;
@@ -119,20 +119,27 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [availableArtists, setAvailableArtists] = useState<string[]>([]);
+  const [availableGenres, setAvailableGenres] = useState<string[]>([]);
   const [stats, setStats] = useState<LibraryStats | null>(null);
   const [showStats, setShowStats] = useState(false);
   const [showDuplicates, setShowDuplicates] = useState(false);
   const [duplicatesData, setDuplicatesData] = useState<{ exact_groups: any[]; similar_groups: any[] } | null>(null);
   const [dupTab, setDupTab] = useState<'exact' | 'similar'>('exact');
 
-
-
-  // Debounce timer for search
+  // Debounce timer & abort controller for search
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
 
   // ─── Fetch tracks ───────────────────────────────────────────────────
 
   const fetchTracks = useCallback(async (searchQuery: string, artist: string, genre: string, p: number) => {
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -142,19 +149,38 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
       if (artist.trim()) params.set('artist', artist.trim());
       if (genre.trim()) params.set('genre', genre.trim());
 
-      const res = await fetch(`${API_BASE}/api/library/tracks?${params}`);
+      const res = await fetch(`${API_BASE}/api/library/tracks?${params}`, {
+        signal: controller.signal,
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: TrackListResponse = await res.json();
-      setTracks(data?.tracks ?? []);
-      setTotal(data.total);
-    } catch (err) {
+      if (!controller.signal.aborted) {
+        setTracks(data?.tracks ?? []);
+        setTotal(data.total);
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.error('[Library] Failed to fetch tracks:', err);
       setTracks([]);
       setTotal(0);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [pageSize]);
+
+  const fetchFilters = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/library/filters?limit=250`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.artists)) setAvailableArtists(data.artists);
+      if (Array.isArray(data.genres)) setAvailableGenres(data.genres);
+    } catch (err) {
+      console.error('[Library] Failed to fetch filters:', err);
+    }
+  }, []);
 
   // ─── Fetch stats ────────────────────────────────────────────────────
 
@@ -357,7 +383,8 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
   useEffect(() => {
     fetchTracks('', '', '', 1);
     fetchStats();
-  }, [fetchTracks, fetchStats]);
+    fetchFilters();
+  }, [fetchTracks, fetchStats, fetchFilters]);
 
   // ─── Pagination ─────────────────────────────────────────────────────
 
@@ -385,9 +412,12 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
     <div className="panel h-full flex flex-col">
       {/* Header */}
       <div className="panel-header flex items-center justify-between">
-        <span>📚 {dict.libraryPanel.title}</span>
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-normal text-studio-text-dim">
+        <span className="flex items-center gap-1.5">
+          <Library className="w-3.5 h-3.5 text-studio-accent" strokeWidth={1.75} />
+          {dict.libraryPanel.title}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] font-normal tabular-nums text-studio-text-dim">
             {dict.libraryPanel.tracksCount.replace('{count}', String(total))}
           </span>
           <button
@@ -400,16 +430,17 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
                 if (res.ok) setDuplicatesData(await res.json());
               } catch {}
             }}
-            className="text-xs px-2 py-0.5 rounded bg-studio-surface-2 hover:bg-studio-surface-3 text-studio-text-dim hover:text-studio-text transition-colors"
+            className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-studio-surface hover:bg-studio-surface-2 border border-studio-border/60 text-studio-text-dim hover:text-studio-text transition-colors"
           >
-            🧬 {dict.libraryPanel.duplicatesBtn}
+            <CopyCheck className="w-3 h-3" strokeWidth={1.75} />
+            {dict.libraryPanel.duplicatesBtn}
           </button>
           <button
             onClick={() => { setShowStats(!showStats); if (!showStats) fetchStats(); }}
-            className="text-xs px-2 py-0.5 rounded bg-studio-surface-2 hover:bg-studio-surface-3 text-studio-text-dim hover:text-studio-text transition-colors"
+            className="p-1 rounded bg-studio-surface hover:bg-studio-surface-2 border border-studio-border/60 text-studio-text-dim hover:text-studio-text transition-colors"
             title={dict.libraryPanel.statsTitle}
           >
-            📊
+            <BarChart3 className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
         </div>
       </div>
@@ -465,10 +496,20 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={dict.libraryPanel.searchPlaceholder}
-              className="w-full pl-8 pr-2 py-1.5 text-xs rounded bg-studio-surface-2 border border-studio-border
+              className="w-full pl-8 pr-7 py-1.5 text-xs rounded bg-studio-surface-2 border border-studio-border
                          text-studio-text placeholder-studio-text-dim/50
                          focus:outline-none focus:border-studio-accent focus:ring-1 focus:ring-studio-accent/30"
             />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-studio-text-dim hover:text-studio-text text-xs"
+              >
+                ✕
+              </button>
+            )}
           </div>
         </div>
         {/* Row 2: Filters */}
@@ -480,7 +521,10 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
                        text-studio-text focus:outline-none focus:border-studio-accent"
           >
             <option value="">{dict.libraryPanel.allArtists}</option>
-            {Array.from(new Set(tracks.map(t => t.artist).filter(Boolean))).slice(0, 20).map(a => (
+            {(availableArtists.length > 0
+              ? availableArtists
+              : Array.from(new Set(tracks.map(t => t.artist).filter(Boolean))).slice(0, 20)
+            ).map(a => (
               <option key={a} value={a}>{a}</option>
             ))}
           </select>
@@ -491,10 +535,23 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
                        text-studio-text focus:outline-none focus:border-studio-accent"
           >
             <option value="">{dict.libraryPanel.allGenres}</option>
-            {Array.from(new Set(tracks.map(t => t.genre).filter(Boolean))).slice(0, 15).map(g => (
+            {(availableGenres.length > 0
+              ? availableGenres
+              : Array.from(new Set(tracks.map(t => t.genre).filter(Boolean))).slice(0, 15)
+            ).map(g => (
               <option key={g} value={g}>{g}</option>
             ))}
           </select>
+          {(artistFilter || genreFilter) && (
+            <button
+              type="button"
+              onClick={() => { setArtistFilter(''); setGenreFilter(''); }}
+              title="Reset filters"
+              className="px-2 py-1.5 text-xs rounded bg-studio-surface-2 border border-studio-border text-studio-text-dim hover:text-studio-text"
+            >
+              ✕
+            </button>
+          )}
         </div>
       </div>
 

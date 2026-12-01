@@ -5,6 +5,7 @@ import { SavedPlaylist, PlaylistTrack } from '@/lib/types';
 import { usePlaylists } from '@/lib/usePlaylists';
 import { useI18n } from '@/lib/I18nContext';
 import { useToast } from '@/lib/ToastContext';
+import { FolderHeart } from 'lucide-react';
 
 interface Props {
   onLoadToQueue: (playlistId: string) => void;
@@ -97,7 +98,10 @@ export function SavedPlaylistsPanel({ onLoadToQueue, onAppendToQueue, onClose, r
   return (
     <div className="panel h-full flex flex-col">
       <div className="panel-header flex items-center justify-between">
-        <span>💾 {dict.savedPlaylistsPanel.title}</span>
+        <span className="flex items-center gap-1.5">
+          <FolderHeart className="w-3.5 h-3.5 text-studio-accent" strokeWidth={1.75} />
+          {dict.savedPlaylistsPanel.title}
+        </span>
         <div className="flex items-center gap-2">
           <button
             type="button"

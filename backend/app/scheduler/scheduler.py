@@ -184,12 +184,22 @@ class RadioScheduler:
                            intro_file: Optional[str] = None,
                            outro_file: Optional[str] = None,
                            end_date: Optional[datetime] = None,
-                           event_id: Optional[str] = None) -> ScheduledEvent:
-        """Add a one-time scheduled event (e.g., ad)."""
+                           event_id: Optional[str] = None,
+                           action: str = "play",
+                           enabled: bool = True,
+                           do_not_run_if_stopped: bool = False,
+                           run_immediately: bool = False,
+                           pause_playlist: bool = False,
+                           playlist_volume: Optional[float] = None,
+                           shuffle_before_insert: bool = False,
+                           insert_position: str = "queue_after_current",
+                           trigger_type: str = "time",
+                           dtmf_sequence: Optional[str] = None) -> ScheduledEvent:
+        """Add a one-time scheduled event (supports play, say_time_temp, stop, etc.)."""
         se = ScheduledEvent(
             id=event_id or str(uuid.uuid4()),
             name=name,
-            action="play",
+            action=action or "play",
             filename=filename,
             hour=scheduled_at.hour,
             minute=scheduled_at.minute,
@@ -198,19 +208,73 @@ class RadioScheduler:
             end_date=end_date,
             intro_file=intro_file,
             outro_file=outro_file,
-            enabled=True,
+            enabled=enabled,
             overlay=overlay,
-            do_not_run_if_stopped=False,
-            run_immediately=False,
-            pause_playlist=False,
-            shuffle_before_insert=False,
-            insert_position="queue_after_current",
-            trigger_type="time",
+            playlist_volume=playlist_volume,
+            do_not_run_if_stopped=do_not_run_if_stopped,
+            run_immediately=run_immediately,
+            pause_playlist=pause_playlist,
+            shuffle_before_insert=shuffle_before_insert,
+            insert_position=insert_position,
+            trigger_type=trigger_type,
+            dtmf_sequence=dtmf_sequence,
             _executed=False,
         )
         self._events.append(se)
-        logger.info(f"One-time event added: {name} at {scheduled_at}")
+        logger.info(f"One-time event added: {name} ({se.action}) at {scheduled_at}")
         return se
+
+    def register_db_event(self, db_event) -> Optional[ScheduledEvent]:
+        """Register (or re-register) a SchedulerEventDB row into the in-memory scheduler preserving all fields."""
+        self.remove_event(db_event.id)
+        if db_event.scheduled_at is not None:
+            return self.add_one_time_event(
+                name=db_event.name,
+                filename=db_event.filename or "",
+                scheduled_at=db_event.scheduled_at,
+                overlay=bool(db_event.overlay),
+                intro_file=db_event.intro_file,
+                outro_file=db_event.outro_file,
+                end_date=db_event.end_date,
+                event_id=db_event.id,
+                action=db_event.action or "play",
+                enabled=bool(db_event.enabled),
+                do_not_run_if_stopped=bool(db_event.do_not_run_if_stopped),
+                run_immediately=bool(db_event.run_immediately),
+                pause_playlist=bool(db_event.pause_playlist),
+                playlist_volume=db_event.playlist_volume,
+                shuffle_before_insert=bool(db_event.shuffle_before_insert),
+                insert_position=db_event.insert_position or "queue_after_current",
+                trigger_type=getattr(db_event, "trigger_type", "time") or "time",
+                dtmf_sequence=getattr(db_event, "dtmf_sequence", None),
+            )
+        if db_event.days_of_week and db_event.days_of_week != "0000000":
+            se = SchedulerEventSchema(
+                id=db_event.id,
+                name=db_event.name,
+                action=db_event.action or "play",
+                filename=db_event.filename,
+                hour=db_event.hour,
+                minute=db_event.minute,
+                second=db_event.second,
+                days_of_week=[i for i, c in enumerate(db_event.days_of_week) if c == "1"],
+                overlay=bool(db_event.overlay),
+                enabled=bool(db_event.enabled),
+                insert_position=db_event.insert_position or "queue_after_current",
+                run_immediately=bool(db_event.run_immediately),
+                pause_playlist=bool(db_event.pause_playlist),
+                playlist_volume=db_event.playlist_volume,
+                shuffle_before_insert=bool(db_event.shuffle_before_insert),
+                do_not_run_if_stopped=bool(db_event.do_not_run_if_stopped),
+                repeat_interval_min=db_event.repeat_interval_min,
+                repeat_count=db_event.repeat_count,
+                intro_file=db_event.intro_file,
+                outro_file=db_event.outro_file,
+                trigger_type=getattr(db_event, "trigger_type", "time") or "time",
+                dtmf_sequence=getattr(db_event, "dtmf_sequence", None),
+            )
+            return self.add_event(se)
+        return None
 
     def remove_event(self, event_id: str) -> bool:
         """Remove an event by ID. Si es DTMF, dar de baja en Redis."""
@@ -422,13 +486,13 @@ class RadioScheduler:
             if event.scheduled_at is not None:
                 if event._executed:
                     continue
-                # Check if scheduled time has passed (within 5 second window)
+                # Check if scheduled time has passed (within 10 second window)
                 time_diff = (now - event.scheduled_at).total_seconds()
                 if 0 <= time_diff < 10:  # Within 10 second window
-                    await self._execute_event(event, engine)
                     event._executed = True
                     # Auto-disable after execution
                     event.enabled = False
+                    asyncio.create_task(self._execute_event(event, engine))
                 continue
 
             # Check day of week for recurring events
@@ -443,9 +507,9 @@ class RadioScheduler:
             if (now.hour == event.hour and now.minute == event.minute and now.second >= (event.second or 0)) or is_repeat_due:
                 if event._executed:
                     continue
-                await self._execute_event(event, engine)
                 event._executed = True
                 event._last_run_at = now
+                asyncio.create_task(self._execute_event(event, engine))
 
     # ─── DTMF Redis Listener ────────────────────────────────────
 
@@ -631,6 +695,10 @@ class RadioScheduler:
 
             elif event.action == "say_time_temp":
                 # Trigger Time & Temp TTS announcement
+                if event.do_not_run_if_stopped and not engine.get_status().is_playing:
+                    logger.info(f"Skipping say_time_temp event {event.name}: playlist is stopped")
+                    return
+
                 logger.info(f"Executing Time & Temp announcement: {event.name}")
                 try:
                     from app.database import get_session_sync
@@ -641,8 +709,18 @@ class RadioScheduler:
                         wav_path, metadata, tts_config = await get_tts_announcement(session)
 
                     if wav_path and tts_config:
-                        engine.play_tts_announcement(wav_path, config=tts_config)
-                        logger.info(f"Time & Temp announcement played: {metadata}")
+                        if event.overlay:
+                            engine.play_tts_announcement(wav_path, config=tts_config)
+                            logger.info(f"Time & Temp announcement played as overlay: {metadata}")
+                        else:
+                            engine.insert_track(
+                                wav_path,
+                                position=event.insert_position,
+                                run_immediately=event.run_immediately,
+                                shuffle=event.shuffle_before_insert,
+                                pause_playlist=event.pause_playlist,
+                            )
+                            logger.info(f"Time & Temp announcement queued ({event.insert_position}): {metadata}")
                     else:
                         logger.error("Failed to generate Time & Temp announcement")
                 except Exception as e:

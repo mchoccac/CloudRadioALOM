@@ -49,15 +49,44 @@ import { TroubleshootingPanel } from '../components/settings/TroubleshootingPane
 import { LockScreen } from '../components/LockScreen';
 import { LoginScreen } from '../components/LoginScreen';
 import { AdminPanel } from '../components/AdminPanel';
-import { Settings as SettingsIcon, Radio as RadioIcon, ListMusic, Library, FolderHeart, Activity, LogOut, Lock, Shield } from 'lucide-react';
+import {
+  Settings as SettingsIcon,
+  Radio as RadioIcon,
+  ListMusic,
+  Library,
+  FolderHeart,
+  LogOut,
+  Lock,
+  Shield,
+  Sliders,
+  Mic,
+  VolumeX,
+  AudioWaveform,
+  RadioTower,
+  Globe,
+  Disc,
+  Bot,
+  Megaphone,
+  Clock,
+  Rss,
+  Database,
+  Gamepad2,
+  BarChart3,
+  Wrench,
+  CalendarClock,
+  Headphones,
+  Inbox,
+  Flame,
+  Columns2,
+} from 'lucide-react';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 type CenterTab = 'playlist' | 'library' | 'saved';
-type LeftTab = 'voicetrack' | 'teaser' | 'aux' | 'requests';
+type RightTab = 'scheduler' | 'voicetrack' | 'teaser' | 'aux' | 'requests';
 
 export default function Home() {
-  const [leftTab, setLeftTab] = useState<LeftTab>('voicetrack');
+  const [rightTab, setRightTab] = useState<RightTab>('scheduler');
   const { dict, t } = useI18n();
   const { setTourCompleted } = useSettings();
   const { toast } = useToast();
@@ -102,9 +131,20 @@ export default function Home() {
     return () => clearInterval(interval);
   }, []);
 
-  // Center panel tab state & Workspace Split mode
+  // Center panel tab state & Workspace Split mode (persisted in localStorage)
   const [centerTab, setCenterTab] = useState<CenterTab>('playlist');
-  const [splitWorkspace, setSplitWorkspace] = useState<boolean>(false);
+  const [splitWorkspace, setSplitWorkspace] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('alom_split_workspace') === '1';
+    }
+    return false;
+  });
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('alom_split_workspace', splitWorkspace ? '1' : '0');
+    }
+  }, [splitWorkspace]);
 
   // Collapse state for side panels
   const [cartwallCollapsed, setCartwallCollapsed] = useState(false);
@@ -301,26 +341,26 @@ export default function Home() {
       />
 
       {/* Top Bar */}
-      <header className="flex items-center justify-between px-6 py-3 bg-studio-surface border-b border-studio-border shrink-0 shadow-lg z-[100]">
-        <div className="flex items-center gap-4">
-          <div className="flex items-center justify-center w-8 h-8 rounded bg-gradient-to-br from-studio-accent to-studio-info shadow-[0_0_15px_rgba(6,182,212,0.3)]">
-            <RadioIcon className="w-5 h-5 text-white" />
+      <header className="h-12 flex items-center justify-between px-4 bg-studio-surface border-b border-studio-border shrink-0 z-[100]">
+        <div className="flex items-center gap-3">
+          <div className="flex items-center justify-center w-7 h-7 rounded-md bg-studio-surface-2 border border-studio-border">
+            <RadioIcon className="w-4 h-4 text-studio-accent" strokeWidth={1.75} />
           </div>
-          <h1 className="text-xl font-black text-studio-text tracking-wider">
-            CLOUD <span className="text-studio-accent">RADIO ALOM</span>
+          <h1 className="text-sm font-bold text-studio-text tracking-wider uppercase">
+            Cloud <span className="text-studio-accent">Radio ALOM</span>
           </h1>
           {radio.status.broadcast_enabled && (
-            <div className="ml-2 px-2 py-0.5 bg-red-500/20 text-red-500 border border-red-500/30 rounded text-[10px] font-bold tracking-widest animate-pulse">
+            <div className="px-2 py-0.5 bg-red-500/15 text-red-400 border border-red-500/30 rounded text-[10px] font-bold tracking-widest">
               {dict.header.onAir}
             </div>
           )}
-          <div className="ml-4 pl-4 border-l border-studio-border">
+          <div className="ml-1 pl-3 border-l border-studio-border">
             <ConnectionIndicator connected={radio.connected} />
           </div>
           <StationSwitcher />
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2.5">
           <StudioUtilityBar
             onOpenTour={() => setTourOpen(true)}
             panelsCollapsed={cartwallCollapsed && schedulerCollapsed}
@@ -335,194 +375,54 @@ export default function Home() {
             onChange={radio.setVolume}
           />
           {time && (
-            <div className="text-xl text-studio-accent font-mono font-medium tracking-widest bg-studio-surface-2 px-3 py-1 rounded border border-studio-border shadow-inner">
+            <div className="text-sm text-studio-text font-mono font-semibold tabular-nums tracking-wider bg-studio-surface-2/80 px-2.5 py-1 rounded-md border border-studio-border">
               {time}
             </div>
           )}
 
-          {/* Admin Panel Button (only for users with manage_users or edit_settings) */}
+          {/* Admin Panel Button */}
           {authenticated && (hasPermission('manage_users') || hasPermission('edit_settings')) && (
             <button
               onClick={() => setAdminDrawerOpen(true)}
-              className="text-studio-text-dim hover:text-cyan-400 transition-colors p-3 rounded-full hover:bg-studio-surface-2"
+              className="w-8 h-8 flex items-center justify-center text-studio-text-dim hover:text-studio-text transition-colors rounded-md hover:bg-studio-surface-2"
               title={dict.header.adminPanel}
             >
-              <Shield className="w-5 h-5" />
+              <Shield className="w-4 h-4" strokeWidth={1.75} />
             </button>
           )}
 
-          {/* Settings Gear Button with Popover */}
-          <Popover
-            trigger={
-              <button
-                data-tour="settings-menu"
-                className="text-studio-text-dim hover:text-studio-text transition-colors p-3 rounded-full hover:bg-studio-surface-2"
-                title={dict.header.settings}
-              >
-                <SettingsIcon className="w-7 h-7" />
-              </button>
-            }
-            items={[
-              (hasPermission('manage_users') || hasPermission('edit_settings')) && {
-                label: dict.settingsMenu.administration,
-                icon: '🛡️',
-                onClick: () => {
-                  setAdminDrawerOpen(true);
-                },
-              },
-              hasPermission('manage_scheduler') && {
-                label: dict.settingsMenu.autoDj,
-                icon: '🤖',
-                onClick: () => {
-                  setSettingsPanel('autodj');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('manage_scheduler') && {
-                label: dict.settingsMenu.adScheduler,
-                icon: '📢',
-                onClick: () => {
-                  setSettingsPanel('ads');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('edit_settings') && {
-                label: dict.settingsMenu.crossfades,
-                icon: '↔',
-                onClick: () => {
-                  setSettingsPanel('crossfade');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('edit_settings') && {
-                label: dict.settingsMenu.microphone,
-                icon: '🎙️',
-                onClick: () => {
-                  setSettingsPanel('microphone');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('manage_library') && {
-                label: dict.settingsMenu.library,
-                icon: '📚',
-                onClick: () => {
-                  setSettingsPanel('library');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('edit_settings') && {
-                label: dict.settingsMenu.silenceDetector,
-                icon: '🔇',
-                onClick: () => {
-                  setSettingsPanel('silence');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('edit_dsp') && {
-                label: dict.settingsMenu.fx,
-                icon: '🎛️',
-                onClick: () => {
-                  setSettingsPanel('fx');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              {
-                label: dict.settingsMenu.waveform,
-                icon: '🌊',
-                onClick: () => {
-                  setSettingsPanel('waveform');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('edit_settings') && {
-                label: dict.settingsMenu.reportsAudit,
-                icon: '📊',
-                onClick: () => {
-                  setSettingsPanel('reports');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('edit_settings') && {
-                label: dict.settingsMenu.streamRecordings,
-                icon: '⏺️',
-                onClick: () => {
-                  setSettingsPanel('archive');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('edit_settings') && {
-                label: dict.settingsMenu.networkRelay,
-                icon: '🌍',
-                onClick: () => {
-                  setSettingsPanel('relay');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('edit_settings') && {
-                label: dict.settingsMenu.icecastBroadcast,
-                icon: '📻',
-                onClick: () => {
-                  setSettingsPanel('broadcast');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('edit_settings') && {
-                label: dict.settingsMenu.controllers,
-                icon: '🎹',
-                onClick: () => {
-                  setSettingsPanel('controllers');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('edit_settings') && {
-                label: dict.settingsMenu.timeTemp,
-                icon: '🗣️',
-                onClick: () => {
-                  setSettingsPanel('timetemp');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('manage_scheduler') && {
-                label: dict.settingsMenu.rssFeeds,
-                icon: '📡',
-                onClick: () => {
-                  setSettingsPanel('rss');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-              hasPermission('edit_settings') && {
-                label: dict.settingsMenu.troubleshooting,
-                icon: '🔧',
-                onClick: () => {
-                  setSettingsPanel('troubleshooting');
-                  setSettingsDrawerOpen(true);
-                },
-              },
-            ].filter((item): item is { label: string; icon: string; onClick: () => void } => Boolean(item))}
-          />
+          {/* Settings Button (opens grouped Settings Drawer) */}
+          <button
+            data-tour="settings-menu"
+            onClick={() => setSettingsDrawerOpen(true)}
+            className="w-8 h-8 flex items-center justify-center text-studio-text-dim hover:text-studio-text transition-colors rounded-md hover:bg-studio-surface-2"
+            title={dict.header.settings}
+          >
+            <SettingsIcon className="w-4 h-4" strokeWidth={1.75} />
+          </button>
 
           {/* Login / Lock / Logout buttons */}
           {authenticated ? (
             <>
               <button
                 onClick={lock}
-                className="text-studio-text-dim hover:text-yellow-400 transition-colors p-3 rounded-full hover:bg-studio-surface-2"
+                className="w-8 h-8 flex items-center justify-center text-studio-text-dim hover:text-amber-400 transition-colors rounded-md hover:bg-studio-surface-2"
                 title={dict.header.lockScreen}
               >
-                <Lock className="w-5 h-5" />
+                <Lock className="w-4 h-4" strokeWidth={1.75} />
               </button>
               <button
                 onClick={logout}
-                className="text-studio-text-dim hover:text-red-400 transition-colors p-3 rounded-full hover:bg-studio-surface-2"
+                className="w-8 h-8 flex items-center justify-center text-studio-text-dim hover:text-red-400 transition-colors rounded-md hover:bg-studio-surface-2"
                 title={dict.header.logout}
               >
-                <LogOut className="w-5 h-5" />
+                <LogOut className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </>
           ) : (
             <button
               onClick={() => setForceShowLogin(true)}
-              className="text-studio-text-dim hover:text-green-400 transition-colors p-3 rounded-full hover:bg-studio-surface-2 font-medium"
+              className="px-2.5 py-1 text-xs text-studio-text-dim hover:text-emerald-400 transition-colors rounded-md hover:bg-studio-surface-2 font-medium"
               title={dict.header.logIn}
             >
               {dict.header.logIn}
@@ -532,8 +432,8 @@ export default function Home() {
       </header>
 
       {/* Main Content - 3 Panel Layout */}
-      <div className="flex-1 flex p-3 min-h-0">
-        {/* Left Panel - Cart Wall + Voice Tracks | Teaser tabs */}
+      <div className="flex-1 flex p-2.5 min-h-0">
+        {/* Left Panel - Dedicated Cart Wall */}
         <ResizablePanel
           defaultWidth={320} minWidth={240} maxWidth={600} side="right"
           collapsed={cartwallCollapsed}
@@ -542,68 +442,11 @@ export default function Home() {
         >
           <div className="flex flex-col h-full overflow-hidden">
             <CartWall onPlay={radio.cartPlay} />
-            {/* Tab Switcher */}
-            <div className="flex items-center gap-2 px-3 pt-2 shrink-0 border-t border-studio-border">
-              <button
-                onClick={() => setLeftTab('voicetrack')}
-                className={`flex items-center gap-2 text-[11px] font-semibold px-3 py-1.5 rounded-t-lg transition-all ${leftTab === 'voicetrack'
-                  ? 'bg-studio-surface text-indigo-400 shadow-[inset_0_-2px_0_#818CF8]'
-                  : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-studio-text hover:bg-studio-surface'
-                  }`}
-              >
-                🎤 {dict.voiceTracks}
-              </button>
-              <button
-                onClick={() => setLeftTab('teaser')}
-                className={`flex items-center gap-2 text-[11px] font-semibold px-3 py-1.5 rounded-t-lg transition-all ${leftTab === 'teaser'
-                  ? 'bg-studio-surface text-amber-400 shadow-[inset_0_-2px_0_#FBBF24]'
-                  : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-studio-text hover:bg-studio-surface'
-                  }`}
-              >
-                🔥 {dict.teaser}
-              </button>
-              <button
-                data-testid="left-tab-aux"
-                onClick={() => setLeftTab('aux')}
-                className={`flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1.5 rounded-t-lg transition-all ${leftTab === 'aux'
-                  ? 'bg-studio-surface text-emerald-400 shadow-[inset_0_-2px_0_#34D399]'
-                  : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-studio-text hover:bg-studio-surface'
-                  }`}
-              >
-                🎧 AUX
-              </button>
-              <button
-                data-testid="left-tab-requests"
-                onClick={() => setLeftTab('requests')}
-                className={`flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1.5 rounded-t-lg transition-all ${leftTab === 'requests'
-                  ? 'bg-studio-surface text-pink-400 shadow-[inset_0_-2px_0_#F472B6]'
-                  : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-studio-text hover:bg-studio-surface'
-                  }`}
-              >
-                📩 Req
-              </button>
-            </div>
-            {/* Tab Content */}
-            <div className={`flex-1 min-h-0 ${leftTab !== 'voicetrack' ? 'hidden' : ''}`}>
-              <VoiceTrackManager
-                queue={radio.status.queue}
-                hideHeader
-              />
-            </div>
-            <div className={`flex-1 min-h-0 ${leftTab !== 'teaser' ? 'hidden' : ''}`}>
-              <TeaserPanel hideHeader />
-            </div>
-            <div className={`flex-1 min-h-0 ${leftTab !== 'aux' ? 'hidden' : ''}`}>
-              <AuxPlayersPanel />
-            </div>
-            <div className={`flex-1 min-h-0 ${leftTab !== 'requests' ? 'hidden' : ''}`}>
-              <SongRequestsPanel />
-            </div>
           </div>
         </ResizablePanel>
 
         {/* Center Panel - Now Playing + Playlist/Library/Saved tabs */}
-        <main className="flex-1 flex flex-col gap-3 min-w-0 px-3">
+        <main className="flex-1 flex flex-col gap-2.5 min-w-0 px-2.5">
           <NowPlaying
             status={radio.status}
             onSeek={radio.seek}
@@ -617,45 +460,45 @@ export default function Home() {
           />
           <div className="flex-1 min-h-0 flex flex-col">
             {/* Tab Switcher */}
-            <div className="flex items-center gap-2 px-1 shrink-0 mb-2">
+            <div className="flex items-center gap-1.5 px-1 shrink-0 mb-1.5">
               <button
                 onClick={() => { setSplitWorkspace(false); setCenterTab('playlist'); }}
-                className={`flex items-center gap-2 text-xs font-semibold px-4 py-2 rounded-t-lg transition-all ${!splitWorkspace && centerTab === 'playlist'
-                  ? 'bg-studio-surface text-studio-accent shadow-[inset_0_-2px_0_#06B6D4]'
-                  : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-studio-text hover:bg-studio-surface'
+                className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md transition-colors ${!splitWorkspace && centerTab === 'playlist'
+                  ? 'bg-studio-surface text-studio-accent border border-studio-border'
+                  : 'bg-transparent text-studio-text-dim hover:text-studio-text hover:bg-studio-surface/60 border border-transparent'
                   }`}
               >
-                <ListMusic className="w-4 h-4" /> {dict.playlist}
+                <ListMusic className="w-3.5 h-3.5" strokeWidth={1.75} /> {dict.playlist}
               </button>
               <button
                 onClick={() => { setSplitWorkspace(false); setCenterTab('library'); }}
-                className={`flex items-center gap-2 text-xs font-semibold px-4 py-2 rounded-t-lg transition-all ${!splitWorkspace && centerTab === 'library'
-                  ? 'bg-studio-surface text-studio-accent shadow-[inset_0_-2px_0_#06B6D4]'
-                  : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-studio-text hover:bg-studio-surface'
+                className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md transition-colors ${!splitWorkspace && centerTab === 'library'
+                  ? 'bg-studio-surface text-studio-accent border border-studio-border'
+                  : 'bg-transparent text-studio-text-dim hover:text-studio-text hover:bg-studio-surface/60 border border-transparent'
                   }`}
               >
-                <Library className="w-4 h-4" /> {dict.library}
+                <Library className="w-3.5 h-3.5" strokeWidth={1.75} /> {dict.library}
               </button>
               <button
                 onClick={() => { setSplitWorkspace(false); setCenterTab('saved'); }}
-                className={`flex items-center gap-2 text-xs font-semibold px-4 py-2 rounded-t-lg transition-all ${!splitWorkspace && centerTab === 'saved'
-                  ? 'bg-studio-surface text-studio-accent shadow-[inset_0_-2px_0_#06B6D4]'
-                  : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-studio-text hover:bg-studio-surface'
+                className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md transition-colors ${!splitWorkspace && centerTab === 'saved'
+                  ? 'bg-studio-surface text-studio-accent border border-studio-border'
+                  : 'bg-transparent text-studio-text-dim hover:text-studio-text hover:bg-studio-surface/60 border border-transparent'
                   }`}
               >
-                <FolderHeart className="w-4 h-4" /> {dict.saved}
+                <FolderHeart className="w-3.5 h-3.5" strokeWidth={1.75} /> {dict.saved}
               </button>
               <button
                 type="button"
                 data-testid="workspace-split-btn"
                 onClick={() => setSplitWorkspace((v) => !v)}
-                className={`ml-auto flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-t-lg transition-all ${splitWorkspace
-                  ? 'bg-studio-surface text-amber-400 shadow-[inset_0_-2px_0_#FBBF24]'
-                  : 'bg-studio-surface-2/50 text-studio-text-dim hover:text-studio-text hover:bg-studio-surface'
+                className={`ml-auto flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-md transition-colors ${splitWorkspace
+                  ? 'bg-studio-surface text-amber-400 border border-amber-500/40'
+                  : 'bg-transparent text-studio-text-dim hover:text-studio-text hover:bg-studio-surface/60 border border-studio-border/60'
                   }`}
                 title="Split View: Queue + Library"
               >
-                ◫ Split
+                <Columns2 className="w-3.5 h-3.5" strokeWidth={1.75} /> Split
               </button>
             </div>
 
@@ -706,70 +549,251 @@ export default function Home() {
           </div>
         </main>
 
-        {/* Right Panel - Scheduler */}
+        {/* Right Panel - Scheduler + Production Tabs */}
         <ResizablePanel
-          defaultWidth={320} minWidth={240} maxWidth={600} side="left"
+          defaultWidth={330} minWidth={260} maxWidth={600} side="left"
           collapsed={schedulerCollapsed}
           onToggleCollapse={handleToggleScheduler}
           storageKey="alom_panel_right_w"
         >
-          <SchedulerPanel />
+          <div className="flex flex-col h-full overflow-hidden">
+            {/* Right Panel Tab Bar */}
+            <div className="flex items-center gap-1 px-1.5 py-1.5 shrink-0 border-b border-studio-border bg-studio-surface overflow-x-auto">
+              <button
+                type="button"
+                onClick={() => setRightTab('scheduler')}
+                className={`flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-md transition-colors shrink-0 ${rightTab === 'scheduler'
+                  ? 'bg-studio-surface-2 text-studio-accent border border-studio-border'
+                  : 'text-studio-text-dim hover:text-studio-text hover:bg-studio-surface-2/50 border border-transparent'
+                  }`}
+              >
+                <CalendarClock className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span>Sched</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab('voicetrack')}
+                className={`flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-md transition-colors shrink-0 ${rightTab === 'voicetrack'
+                  ? 'bg-studio-surface-2 text-studio-accent border border-studio-border'
+                  : 'text-studio-text-dim hover:text-studio-text hover:bg-studio-surface-2/50 border border-transparent'
+                  }`}
+              >
+                <Mic className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span>{dict.voiceTracks}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab('teaser')}
+                className={`flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-md transition-colors shrink-0 ${rightTab === 'teaser'
+                  ? 'bg-studio-surface-2 text-amber-400 border border-studio-border'
+                  : 'text-studio-text-dim hover:text-studio-text hover:bg-studio-surface-2/50 border border-transparent'
+                  }`}
+              >
+                <Flame className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span>{dict.teaser}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="left-tab-aux"
+                onClick={() => setRightTab('aux')}
+                className={`flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-md transition-colors shrink-0 ${rightTab === 'aux'
+                  ? 'bg-studio-surface-2 text-emerald-400 border border-studio-border'
+                  : 'text-studio-text-dim hover:text-studio-text hover:bg-studio-surface-2/50 border border-transparent'
+                  }`}
+              >
+                <Headphones className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span>AUX</span>
+              </button>
+              <button
+                type="button"
+                data-testid="left-tab-requests"
+                onClick={() => setRightTab('requests')}
+                className={`flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-md transition-colors shrink-0 ${rightTab === 'requests'
+                  ? 'bg-studio-surface-2 text-studio-accent border border-studio-border'
+                  : 'text-studio-text-dim hover:text-studio-text hover:bg-studio-surface-2/50 border border-transparent'
+                  }`}
+              >
+                <Inbox className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span>Req</span>
+              </button>
+            </div>
+
+            <div className={`flex-1 min-h-0 ${rightTab !== 'scheduler' ? 'hidden' : ''}`}>
+              <SchedulerPanel />
+            </div>
+            <div className={`flex-1 min-h-0 ${rightTab !== 'voicetrack' ? 'hidden' : ''}`}>
+              <VoiceTrackManager
+                queue={radio.status.queue}
+                hideHeader
+              />
+            </div>
+            <div className={`flex-1 min-h-0 ${rightTab !== 'teaser' ? 'hidden' : ''}`}>
+              <TeaserPanel hideHeader />
+            </div>
+            <div className={`flex-1 min-h-0 ${rightTab !== 'aux' ? 'hidden' : ''}`}>
+              <AuxPlayersPanel />
+            </div>
+            <div className={`flex-1 min-h-0 ${rightTab !== 'requests' ? 'hidden' : ''}`}>
+              <SongRequestsPanel />
+            </div>
+          </div>
         </ResizablePanel>
       </div>
       <Drawer
         open={settingsDrawerOpen}
         onClose={() => setSettingsDrawerOpen(false)}
         title={dict.drawerTitles[settingsPanel]}
-        width={480}
+        width={760}
       >
-        {settingsPanel === 'crossfade' && (
-          <CrossfadePanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'microphone' && (
-          <MicrophonePanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'library' && (
-          <LibrarySettingsPanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'silence' && (
-          <SilenceDetectorPanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'fx' && (
-          <FxPanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'waveform' && (
-          <WaveformSettingsPanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'autodj' && (
-          <AutoDjPanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'ads' && (
-          <AdSchedulerPanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'reports' && (
-          <ReportsAndAuditPanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'archive' && (
-          <StreamArchivePanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'broadcast' && (
-          <BroadcastPanel />
-        )}
-        {settingsPanel === 'timetemp' && (
-          <TimeTempPanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'rss' && (
-          <RssFeedsSettingsPanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'troubleshooting' && (
-          <TroubleshootingPanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'relay' && (
-          <NetworkRelayPanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
-        {settingsPanel === 'controllers' && (
-          <ControllerSettingsPanel onClose={() => setSettingsDrawerOpen(false)} />
-        )}
+        <div className="flex h-full min-h-0">
+          {/* Grouped Settings Sidebar */}
+          <aside className="w-52 shrink-0 border-r border-studio-border bg-studio-bg/50 p-2.5 overflow-y-auto space-y-4">
+            {[
+              {
+                heading: 'Audio & DSP',
+                items: [
+                  hasPermission('edit_settings') && { id: 'crossfade' as const, label: dict.settingsMenu.crossfades, icon: Sliders },
+                  hasPermission('edit_settings') && { id: 'microphone' as const, label: dict.settingsMenu.microphone, icon: Mic },
+                  hasPermission('edit_dsp') && { id: 'fx' as const, label: dict.settingsMenu.fx, icon: Sliders },
+                  hasPermission('edit_settings') && { id: 'silence' as const, label: dict.settingsMenu.silenceDetector, icon: VolumeX },
+                  { id: 'waveform' as const, label: dict.settingsMenu.waveform, icon: AudioWaveform },
+                ],
+              },
+              {
+                heading: 'Broadcast',
+                items: [
+                  hasPermission('edit_settings') && { id: 'broadcast' as const, label: dict.settingsMenu.icecastBroadcast, icon: RadioTower },
+                  hasPermission('edit_settings') && { id: 'relay' as const, label: dict.settingsMenu.networkRelay, icon: Globe },
+                  hasPermission('edit_settings') && { id: 'archive' as const, label: dict.settingsMenu.streamRecordings, icon: Disc },
+                ],
+              },
+              {
+                heading: 'Automation',
+                items: [
+                  hasPermission('manage_scheduler') && { id: 'autodj' as const, label: dict.settingsMenu.autoDj, icon: Bot },
+                  hasPermission('manage_scheduler') && { id: 'ads' as const, label: dict.settingsMenu.adScheduler, icon: Megaphone },
+                  hasPermission('edit_settings') && { id: 'timetemp' as const, label: dict.settingsMenu.timeTemp, icon: Clock },
+                  hasPermission('manage_scheduler') && { id: 'rss' as const, label: dict.settingsMenu.rssFeeds, icon: Rss },
+                ],
+              },
+              {
+                heading: 'Library',
+                items: [
+                  hasPermission('manage_library') && { id: 'library' as const, label: dict.settingsMenu.library, icon: Database },
+                ],
+              },
+              {
+                heading: 'System',
+                items: [
+                  hasPermission('edit_settings') && { id: 'controllers' as const, label: dict.settingsMenu.controllers, icon: Gamepad2 },
+                  hasPermission('edit_settings') && { id: 'reports' as const, label: dict.settingsMenu.reportsAudit, icon: BarChart3 },
+                  hasPermission('edit_settings') && { id: 'troubleshooting' as const, label: dict.settingsMenu.troubleshooting, icon: Wrench },
+                ],
+              },
+            ].map((group) => {
+              const visibleItems = group.items.filter(Boolean) as {
+                id: typeof settingsPanel;
+                label: string;
+                icon: typeof Sliders;
+              }[];
+              if (visibleItems.length === 0) return null;
+              return (
+                <div key={group.heading}>
+                  <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-studio-text-dim/70">
+                    {group.heading}
+                  </div>
+                  <div className="space-y-0.5">
+                    {visibleItems.map((item) => {
+                      const Icon = item.icon;
+                      const active = settingsPanel === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setSettingsPanel(item.id)}
+                          className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-xs transition-colors text-left ${active
+                            ? 'bg-studio-surface-2 text-studio-accent font-medium border border-studio-border'
+                            : 'text-studio-text-dim hover:text-studio-text hover:bg-studio-surface-2/50 border border-transparent'
+                            }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+            {(hasPermission('manage_users') || hasPermission('edit_settings')) && (
+              <div className="pt-2 border-t border-studio-border">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsDrawerOpen(false);
+                    setAdminDrawerOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-xs text-studio-text-dim hover:text-studio-text hover:bg-studio-surface-2/50 transition-colors"
+                >
+                  <Shield className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                  <span className="truncate">{dict.settingsMenu.administration}</span>
+                </button>
+              </div>
+            )}
+          </aside>
+
+          {/* Active Settings Content */}
+          <div className="flex-1 overflow-y-auto min-w-0">
+            {settingsPanel === 'crossfade' && (
+              <CrossfadePanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'microphone' && (
+              <MicrophonePanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'library' && (
+              <LibrarySettingsPanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'silence' && (
+              <SilenceDetectorPanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'fx' && (
+              <FxPanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'waveform' && (
+              <WaveformSettingsPanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'autodj' && (
+              <AutoDjPanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'ads' && (
+              <AdSchedulerPanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'reports' && (
+              <ReportsAndAuditPanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'archive' && (
+              <StreamArchivePanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'broadcast' && (
+              <BroadcastPanel />
+            )}
+            {settingsPanel === 'timetemp' && (
+              <TimeTempPanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'rss' && (
+              <RssFeedsSettingsPanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'troubleshooting' && (
+              <TroubleshootingPanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'relay' && (
+              <NetworkRelayPanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+            {settingsPanel === 'controllers' && (
+              <ControllerSettingsPanel onClose={() => setSettingsDrawerOpen(false)} />
+            )}
+          </div>
+        </div>
       </Drawer>
 
       {/* Admin Panel Drawer */}

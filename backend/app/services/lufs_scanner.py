@@ -34,22 +34,27 @@ def robust_load_audio(filepath: str):
 
     Returns (audio_array, sample_rate) where audio_array has shape (samples, channels).
     """
+    import os
     import numpy as np
+    from app.services.library_scanner import VIDEO_AUDIO_EXTENSIONS
 
-    # ── Attempt 1: Pedalboard (fast, handles most formats) ──────────────
-    try:
-        from pedalboard.io import AudioFile
-        with AudioFile(filepath) as f:
-            audio = f.read(int(f.samplerate * f.duration))
-            rate = int(f.samplerate)
-        # Pedalboard returns (channels, samples) → transpose to (samples, channels)
-        if audio.ndim == 2 and audio.shape[0] < audio.shape[1]:
-            audio = audio.T
-        elif audio.ndim == 1:
-            audio = audio.reshape(-1, 1)
-        return audio, rate
-    except Exception:
-        pass  # Fall through to PyAV deep scan
+    ext = os.path.splitext(filepath)[1].lower()
+
+    # ── Attempt 1: Pedalboard (fast, handles most audio-only formats) ──────
+    if ext not in VIDEO_AUDIO_EXTENSIONS:
+        try:
+            from pedalboard.io import AudioFile
+            with AudioFile(filepath) as f:
+                audio = f.read(int(f.samplerate * f.duration))
+                rate = int(f.samplerate)
+            # Pedalboard returns (channels, samples) → transpose to (samples, channels)
+            if audio.ndim == 2 and audio.shape[0] < audio.shape[1]:
+                audio = audio.T
+            elif audio.ndim == 1:
+                audio = audio.reshape(-1, 1)
+            return audio, rate
+        except Exception:
+            pass  # Fall through to PyAV deep scan
 
     # ── Attempt 2: PyAV deep scan (style VLC – ignore extension, deep probe) ──
     import av
@@ -171,16 +176,20 @@ class LUFSScanner:
 
         self._running = True
         try:
-            # 1. Get pending tracks
+            # 1. Get pending tracks (exclude tracks already attempted/normalized)
             session = self.db_session_factory()
             async with session:
                 result = await session.execute(
-                    select(MusicTrack).where(MusicTrack.integrated_lufs.is_(None))
+                    select(MusicTrack).where(
+                        MusicTrack.integrated_lufs.is_(None),
+                        MusicTrack.is_normalized == False,
+                    )
                 )
                 pending = result.scalars().all()
 
             total = len(pending)
             self._total = total
+            self._analyzed = 0
             logger.info(f"LUFS scan: {total} tracks pending analysis")
 
             if total == 0:
@@ -198,27 +207,33 @@ class LUFSScanner:
                         None, lambda fp=filepaths: list(executor.map(analyze_lufs, fp))
                     )
 
-                    # 3. Bulk update in PostgreSQL
+                    # 3. Bulk update in PostgreSQL (mark all attempted tracks is_normalized=True)
                     session = self.db_session_factory()
                     async with session:
                         for track, lufs in zip(batch, lufs_results):
+                            values = {"is_normalized": True}
                             if lufs is not None:
-                                await session.execute(
-                                    update(MusicTrack)
-                                    .where(MusicTrack.id == track.id)
-                                    .values(integrated_lufs=lufs)
-                                )
+                                values["integrated_lufs"] = lufs
+                            await session.execute(
+                                update(MusicTrack)
+                                .where(MusicTrack.id == track.id)
+                                .values(**values)
+                            )
                         await session.commit()
 
                     batch_analyzed = len([l for l in lufs_results if l is not None])
                     analyzed += batch_analyzed
-                    self._analyzed = analyzed
+                    self._analyzed = min(i + BATCH_SIZE, total)
                     logger.info(
-                        f"LUFS progress: {min(i + BATCH_SIZE, total)}/{total} "
+                        f"LUFS progress: {self._analyzed}/{total} "
                         f"({batch_analyzed} analyzed in this batch)"
                     )
 
             return {"status": "completed", "total": total, "analyzed": analyzed}
+
+        except asyncio.CancelledError:
+            logger.info(f"LUFS scan cancelled at {self._analyzed}/{self._total}; preserving active state for resume")
+            raise
 
         except Exception as e:
             logger.error(f"LUFS scan error: {e}")
