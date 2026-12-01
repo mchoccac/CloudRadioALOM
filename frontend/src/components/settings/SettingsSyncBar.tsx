@@ -48,12 +48,12 @@ export function SettingsSyncBar({
             {dict.common.autoSaving}
           </span>
         ) : saved ? (
-          <span className="flex items-center gap-1.5 text-emerald-400">
+          <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
             <Check className="w-3.5 h-3.5" />
             {dict.common.autoSaved}
           </span>
         ) : (
-          <span className="text-studio-text-dim/60">{dict.common.autoSaved}</span>
+          <span className="text-studio-text-dim/80">{dict.common.autoSaved}</span>
         )}
       </div>
 
@@ -61,7 +61,7 @@ export function SettingsSyncBar({
         type="button"
         data-testid={testId}
         onClick={handleRestore}
-        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-studio-surface-2 hover:bg-studio-surface-3 text-studio-text-dim hover:text-studio-text border border-studio-border transition-colors"
+        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-studio-surface-2 hover:bg-studio-surface-3 text-studio-text border border-studio-border transition-colors"
       >
         <RotateCcw className="w-3.5 h-3.5" />
         <span>{dict.common.restoreDefaults}</span>

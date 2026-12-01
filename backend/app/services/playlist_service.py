@@ -179,6 +179,7 @@ async def add_track_to_playlist(
     vt_filename: Optional[str] = None,
     vt_intro_overlap: float = 0.0,
     vt_outro_overlap: float = 0.0,
+    segue: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Add a track to a playlist. Appends to the end."""
     # Verify playlist exists
@@ -208,11 +209,15 @@ async def add_track_to_playlist(
     if artist == "Unknown Artist" and title == "Unknown Title":
         audio_path = Path(settings.audio_dir) / filename
         if audio_path.exists():
-            extracted_artist, extracted_title = extract_metadata_pyav(str(audio_path))
-            if extracted_artist != "Unknown Artist":
+            meta = extract_metadata_pyav(str(audio_path)) or {}
+            extracted_artist = meta.get("artist", "Unknown Artist")
+            extracted_title = meta.get("title", "Unknown Title")
+            if extracted_artist and extracted_artist != "Unknown Artist":
                 artist = extracted_artist
-            if extracted_title != "Unknown Title":
+            if extracted_title and extracted_title != "Unknown Title":
                 title = extracted_title
+            elif title == "Unknown Title":
+                title = audio_path.stem
 
     track = PlaylistTrackDB(
         id=str(uuid.uuid4()),
@@ -226,6 +231,7 @@ async def add_track_to_playlist(
         vt_filename=vt_filename,
         vt_intro_overlap=vt_intro_overlap,
         vt_outro_overlap=vt_outro_overlap,
+        segue_json=_serialize_segue(segue),
     )
     session.add(track)
 
@@ -345,6 +351,7 @@ async def save_current_queue_as_playlist(
                 vt_filename=track.get("vt_filename"),
                 vt_intro_overlap=track.get("vt_intro_overlap", 0.0),
                 vt_outro_overlap=track.get("vt_outro_overlap", 0.0),
+                segue=track.get("segue"),
             )
 
     return playlist
@@ -378,6 +385,7 @@ async def append_queue_to_playlist(
                 vt_filename=track.get("vt_filename"),
                 vt_intro_overlap=track.get("vt_intro_overlap", 0.0),
                 vt_outro_overlap=track.get("vt_outro_overlap", 0.0),
+                segue=track.get("segue"),
             )
 
     return _playlist_to_dict(playlist)
@@ -418,6 +426,7 @@ async def replace_queue_in_playlist(
                 vt_filename=track.get("vt_filename"),
                 vt_intro_overlap=track.get("vt_intro_overlap", 0.0),
                 vt_outro_overlap=track.get("vt_outro_overlap", 0.0),
+                segue=track.get("segue"),
             )
 
     return _playlist_to_dict(playlist)
@@ -464,20 +473,56 @@ async def load_playlist_to_queue(
     # Un solo commit batch para TODOS los VTs
     await session.commit()
 
-    # ─── FASE 2: Agregar tracks al engine (dispara WebSocket) ───
+    # ─── FASE 2: Hidratar cue points desde MusicTrack y agregar al engine ───
+    from app.models.models import MusicTrack as _MusicTrack
+    cue_map_by_path: Dict[str, tuple] = {}
+    cue_map_by_name: Dict[str, tuple] = {}
+    filenames = [t.get("filename", "") for t in tracks if t.get("filename")]
+    if filenames:
+        basenames = list({Path(f).name for f in filenames})
+        mt_res = await session.execute(
+            select(
+                _MusicTrack.filepath,
+                _MusicTrack.filename,
+                _MusicTrack.cue_in_ms,
+                _MusicTrack.intro_ms,
+                _MusicTrack.mix_out_ms,
+                _MusicTrack.cue_out_ms,
+            ).where(
+                (_MusicTrack.filepath.in_(filenames)) | (_MusicTrack.filename.in_(basenames))
+            )
+        )
+        for fp, fn, ci, intr, mo, co in mt_res.all():
+            cues = (ci or 0, intr or 0, mo if mo is not None else -1, co if co is not None else -1)
+            if fp:
+                cue_map_by_path[fp] = cues
+            if fn:
+                cue_map_by_name[fn] = cues
+
     added = []
     failed = []
     for track in tracks:
         try:
+            fn = track["filename"]
+            ci, intr, mo, co = (
+                cue_map_by_path.get(fn)
+                or cue_map_by_name.get(Path(fn).name)
+                or (0, 0, -1, -1)
+            )
             # Use engine.add_to_queue which updates both local queue and Redis
             engine.add_to_queue(
-                filename=track["filename"],
+                filename=fn,
                 artist=track.get("artist"),
                 title=track.get("title"),
                 voice_track_id=track.get("voice_track_id"),
                 vt_filename=track.get("vt_filename"),
                 vt_intro_overlap=track.get("vt_intro_overlap", 0.0),
                 vt_outro_overlap=track.get("vt_outro_overlap", 0.0),
+                cue_in_ms=ci,
+                intro_ms=intr,
+                mix_out_ms=mo,
+                cue_out_ms=co,
+                segue=track.get("segue"),
             )
             added.append(track)
         except FileNotFoundError as e:
@@ -513,6 +558,24 @@ def _playlist_to_dict(playlist: PlaylistDB) -> Dict[str, Any]:
     }
 
 
+def _serialize_segue(segue: Optional[Dict[str, Any]]) -> Optional[str]:
+    if not segue:
+        return None
+    try:
+        return json.dumps(segue)
+    except Exception:
+        return None
+
+
+def _deserialize_segue(segue_json: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not segue_json:
+        return None
+    try:
+        return json.loads(segue_json)
+    except Exception:
+        return None
+
+
 def _track_to_dict(track: PlaylistTrackDB) -> Dict[str, Any]:
     """Convert a PlaylistTrackDB ORM object to a dict."""
     return {
@@ -527,4 +590,5 @@ def _track_to_dict(track: PlaylistTrackDB) -> Dict[str, Any]:
         "vt_filename": track.vt_filename,
         "vt_intro_overlap": track.vt_intro_overlap,
         "vt_outro_overlap": track.vt_outro_overlap,
+        "segue": _deserialize_segue(getattr(track, "segue_json", None)),
     }

@@ -447,6 +447,7 @@ class PlaylistTrackDB(Base):
     vt_filename: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True, default=None)
     vt_intro_overlap: Mapped[float] = mapped_column(Float, default=0.0)
     vt_outro_overlap: Mapped[float] = mapped_column(Float, default=0.0)
+    segue_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True, default=None)
 
     # Relationships
     playlist: Mapped["PlaylistDB"] = relationship("PlaylistDB", back_populates="tracks")

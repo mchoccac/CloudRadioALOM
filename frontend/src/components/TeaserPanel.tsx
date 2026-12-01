@@ -44,19 +44,7 @@ export function TeaserPanel({ hideHeader }: TeaserPanelProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
 
-  // Load last teaser info from localStorage on mount
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem('alom_last_teaser');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        setLastTeaser(parsed.info);
-        setLastGeneratedAt(parsed.generatedAt);
-      }
-    } catch {}
-  }, []);
-
-  // Load history from DB
+  // Load history from PostgreSQL (and populate latest teaser if none selected)
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
     try {
@@ -67,6 +55,20 @@ export function TeaserPanel({ hideHeader }: TeaserPanelProps) {
       if (res.ok) {
         const data: TeaserHistoryItem[] = await res.json();
         setHistory(data);
+        if (data.length > 0) {
+          const latest = data[0];
+          setLastTeaser((prev) =>
+            prev ?? {
+              id: latest.id,
+              status: 'ok',
+              message: `Teaser (${latest.track_count} tracks)`,
+              tracks: latest.tracks || [],
+              duration: latest.duration,
+              filename: latest.filename,
+            }
+          );
+          setLastGeneratedAt((prev) => prev ?? latest.created_at);
+        }
       }
     } catch (err) {
       console.error('Error loading teaser history:', err);
@@ -98,10 +100,6 @@ export function TeaserPanel({ hideHeader }: TeaserPanelProps) {
       setLastTeaser(data);
       const now = new Date().toISOString();
       setLastGeneratedAt(now);
-      localStorage.setItem('alom_last_teaser', JSON.stringify({
-        info: data,
-        generatedAt: now,
-      }));
       console.log('Teaser generated:', data);
       setErrorMsg(null);
       // Refresh history
@@ -168,7 +166,6 @@ export function TeaserPanel({ hideHeader }: TeaserPanelProps) {
       if (lastTeaser?.id === teaserId) {
         setLastTeaser(null);
         setLastGeneratedAt(null);
-        localStorage.removeItem('alom_last_teaser');
       }
     }
   }, [loadHistory, lastTeaser]);

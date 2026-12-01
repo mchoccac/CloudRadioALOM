@@ -232,7 +232,10 @@ async def get_queue_segue(index: int, station_id: int = 1) -> Dict[str, Any] | N
         "duck_level": 0.2,
         "fade_in_ms": int((current.get("vt_intro_overlap") or 0.3) * 1000),
         "fade_out_ms": int((current.get("vt_outro_overlap") or 0.3) * 1000),
+        "overlap_ms": 2500,
     }
+    if "overlap_ms" not in segue:
+        segue["overlap_ms"] = 2500
     return {
         "queue_index": index,
         "segue": segue,

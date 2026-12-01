@@ -2,8 +2,10 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { HookEditorPanel } from './HookEditorPanel';
+import { SavePlaylistModal, TrackForPlaylist } from './SavePlaylistModal';
 import { useI18n } from '@/lib/I18nContext';
 import { useSettings } from '@/lib/SettingsContext';
+import { useToast } from '@/lib/ToastContext';
 import { Library, CopyCheck, BarChart3 } from 'lucide-react';
 
 // ─── Types ──────────────────────────────────────────────────────────────
@@ -108,6 +110,7 @@ interface Props {
 export function MusicLibraryPanel({ onAddToQueue }: Props) {
   const { dict, t } = useI18n();
   const { pflAudioDeviceId } = useSettings();
+  const { toast } = useToast();
   // Search & pagination
   const [query, setQuery] = useState('');
   const [artistFilter, setArtistFilter] = useState('');
@@ -198,6 +201,7 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
   // ─── Hook Editor state ──────────────────────────────────────────────
 
   const [editingHookTrack, setEditingHookTrack] = useState<MusicTrack | null>(null);
+  const [playlistDialogTrack, setPlaylistDialogTrack] = useState<TrackForPlaylist | null>(null);
   const pflAudioRef = useRef<HTMLAudioElement | null>(null);
   const pflAbortRef = useRef<AbortController | null>(null);
   const pflBlobUrlRef = useRef<string | null>(null);
@@ -320,6 +324,14 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
     // Generate waveform in background when selected/added
     fetch(`${API_BASE}/api/library/tracks/${track.id}/waveform`, { method: 'POST' }).catch(err => console.error('[Library] Waveform generation failed:', err));
     onAddToQueue(track.filepath);
+    const label = track.artist && track.artist !== 'Unknown Artist'
+      ? `${track.artist} - ${track.title || track.filename}`
+      : (track.title || track.filename);
+    toast({
+      type: 'success',
+      message: t(dict.libraryPanel.addedToQueueToast, { track: label }),
+      durationMs: 2500,
+    });
   };
 
   const handleAddAllResults = async () => {
@@ -337,6 +349,11 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
     } catch {
       tracks.forEach(track => onAddToQueue(track.filepath));
     }
+    toast({
+      type: 'success',
+      message: t(dict.libraryPanel.addedBatchToast, { count: filenames.length }),
+      durationMs: 2500,
+    });
   };
 
   const handleAddSelected = async () => {
@@ -354,6 +371,11 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
     } catch {
       filenames.forEach(fn => onAddToQueue(fn));
     }
+    toast({
+      type: 'success',
+      message: t(dict.libraryPanel.addedBatchToast, { count: filenames.length }),
+      durationMs: 2500,
+    });
     setSelectedIds(new Set());
   };
 
@@ -739,12 +761,23 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
                   </svg>
                 </button>
 
-                {/* Add to Queue Button */}
+                {/* Save to Playlist Button (+) */}
                 <button
-                  onClick={() => handleAddToQueue(track)}
+                  type="button"
+                  data-testid="library-save-to-playlist-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPlaylistDialogTrack({
+                      filepath: track.filepath,
+                      filename: track.filename,
+                      artist: track.artist,
+                      title: track.title,
+                      duration: track.duration,
+                    });
+                  }}
                   className="w-8 shrink-0 flex items-center justify-center opacity-0 group-hover:opacity-100
                              text-studio-accent hover:text-studio-accent-hover transition-all"
-                  title={dict.libraryPanel.addToQueue}
+                  title={dict.libraryPanel.saveToPlaylist || 'Save to Playlist'}
                 >
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M12 5v14M5 12h14" />
@@ -917,6 +950,13 @@ export function MusicLibraryPanel({ onAddToQueue }: Props) {
           onSaved={handleHookSaved}
         />
       )}
+
+      {/* Save Track to Playlist Modal */}
+      <SavePlaylistModal
+        open={!!playlistDialogTrack}
+        trackToAdd={playlistDialogTrack}
+        onClose={() => setPlaylistDialogTrack(null)}
+      />
     </div>
   );
 }

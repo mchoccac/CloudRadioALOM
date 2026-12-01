@@ -63,6 +63,7 @@ async def get_status(station_id: int = Depends(get_current_station_id)):
 async def play(station_id: int = Depends(get_current_station_id)):
     """Start or resume playback."""
     engine = get_engine(station_id)
+    await engine.async_hydrate_index_cue_points()
     engine.play()
     return {"status": "ok", "state": engine.get_status().state.value}
 

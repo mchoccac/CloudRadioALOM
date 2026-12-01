@@ -26,6 +26,7 @@ import { VolumeControl } from '../components/VolumeControl';
 import { ConnectionIndicator } from '../components/ConnectionIndicator';
 import { MusicLibraryPanel } from '../components/MusicLibraryPanel';
 import { SavedPlaylistsPanel } from '../components/SavedPlaylistsPanel';
+import { SavePlaylistModal } from '../components/SavePlaylistModal';
 import { ResizablePanel } from '../components/layout/ResizablePanel';
 import { Popover } from '../components/ui/Popover';
 import { Drawer } from '../components/ui/Drawer';
@@ -131,24 +132,31 @@ export default function Home() {
     return () => clearInterval(interval);
   }, []);
 
-  // Center panel tab state & Workspace Split mode (persisted in localStorage)
+  // Center panel tab state & Workspace Split mode (persisted in PostgreSQL via /api/settings/ui)
   const [centerTab, setCenterTab] = useState<CenterTab>('playlist');
-  const [splitWorkspace, setSplitWorkspace] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('alom_split_workspace') === '1';
-    }
-    return false;
-  });
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('alom_split_workspace', splitWorkspace ? '1' : '0');
-    }
-  }, [splitWorkspace]);
+  const [splitWorkspace, setSplitWorkspace] = useState<boolean>(false);
+  const [panelLeftW, setPanelLeftW] = useState<number>(320);
+  const [panelRightW, setPanelRightW] = useState<number>(330);
 
   // Collapse state for side panels
   const [cartwallCollapsed, setCartwallCollapsed] = useState(false);
   const [schedulerCollapsed, setSchedulerCollapsed] = useState(false);
+
+  const saveUiPrefs = useCallback((patch: Record<string, unknown>) => {
+    fetch(`${API_BASE}/api/settings/ui`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }).catch(() => {});
+  }, []);
+
+  const updateSplitWorkspace = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setSplitWorkspace((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      saveUiPrefs({ split_workspace: resolved });
+      return resolved;
+    });
+  }, [saveUiPrefs]);
 
   // Load UI settings on mount
   useEffect(() => {
@@ -157,6 +165,9 @@ export default function Home() {
       .then(data => {
         setCartwallCollapsed(data.cartwall_collapsed ?? false);
         setSchedulerCollapsed(data.scheduler_collapsed ?? false);
+        setSplitWorkspace(data.split_workspace ?? false);
+        if (typeof data.panel_left_w === 'number') setPanelLeftW(data.panel_left_w);
+        if (typeof data.panel_right_w === 'number') setPanelRightW(data.panel_right_w);
       })
       .catch(() => { });
   }, []);
@@ -164,22 +175,14 @@ export default function Home() {
   const handleToggleCartwall = useCallback(() => {
     const newVal = !cartwallCollapsed;
     setCartwallCollapsed(newVal);
-    fetch(`${API_BASE}/api/settings/ui`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cartwall_collapsed: newVal }),
-    }).catch(() => { });
-  }, [cartwallCollapsed]);
+    saveUiPrefs({ cartwall_collapsed: newVal });
+  }, [cartwallCollapsed, saveUiPrefs]);
 
   const handleToggleScheduler = useCallback(() => {
     const newVal = !schedulerCollapsed;
     setSchedulerCollapsed(newVal);
-    fetch(`${API_BASE}/api/settings/ui`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scheduler_collapsed: newVal }),
-    }).catch(() => { });
-  }, [schedulerCollapsed]);
+    saveUiPrefs({ scheduler_collapsed: newVal });
+  }, [schedulerCollapsed, saveUiPrefs]);
 
   // Settings drawer state
   const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false);
@@ -191,37 +194,10 @@ export default function Home() {
   // Save playlist dialog
   const [showSaveDialog, setShowSaveDialog] = useState(false);
   const [savedPlaylistsRefreshKey, setSavedPlaylistsRefreshKey] = useState(0);
-  const [saveMode, setSaveMode] = useState<'new' | 'existing'>('new');
-  const [savePlaylistName, setSavePlaylistName] = useState('');
-  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
 
-  const handleSavePlaylist = useCallback(async () => {
-    // Fetch playlists first so the dialog shows them
-    await playlists.fetchPlaylists();
+  const handleSavePlaylist = useCallback(() => {
     setShowSaveDialog(true);
-    setSaveMode('new');
-    setSavePlaylistName('');
-    setSelectedPlaylistId(null);
-  }, [playlists]);
-
-  const handleConfirmSave = useCallback(async (action: 'append' | 'replace') => {
-    if (saveMode === 'new') {
-      if (!savePlaylistName.trim()) return;
-      await playlists.saveQueueAsPlaylist(savePlaylistName.trim());
-    } else {
-      if (!selectedPlaylistId) return;
-      if (action === 'append') {
-        await playlists.appendQueueToPlaylist(selectedPlaylistId);
-      } else {
-        await playlists.replaceQueueInPlaylist(selectedPlaylistId);
-      }
-    }
-    setShowSaveDialog(false);
-    setSavePlaylistName('');
-    setSelectedPlaylistId(null);
-    setSavedPlaylistsRefreshKey(k => k + 1);
-    setCenterTab('saved');
-  }, [saveMode, savePlaylistName, selectedPlaylistId, playlists]);
+  }, []);
 
   const handleLoadPlaylist = useCallback(() => {
     setCenterTab('saved');
@@ -438,7 +414,11 @@ export default function Home() {
           defaultWidth={320} minWidth={240} maxWidth={600} side="right"
           collapsed={cartwallCollapsed}
           onToggleCollapse={handleToggleCartwall}
-          storageKey="alom_panel_left_w"
+          persistedWidth={panelLeftW}
+          onWidthChange={(w) => {
+            setPanelLeftW(w);
+            saveUiPrefs({ panel_left_w: w });
+          }}
         >
           <div className="flex flex-col h-full overflow-hidden">
             <CartWall onPlay={radio.cartPlay} />
@@ -462,7 +442,7 @@ export default function Home() {
             {/* Tab Switcher */}
             <div className="flex items-center gap-1.5 px-1 shrink-0 mb-1.5">
               <button
-                onClick={() => { setSplitWorkspace(false); setCenterTab('playlist'); }}
+                onClick={() => { updateSplitWorkspace(false); setCenterTab('playlist'); }}
                 className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md transition-colors ${!splitWorkspace && centerTab === 'playlist'
                   ? 'bg-studio-surface text-studio-accent border border-studio-border'
                   : 'bg-transparent text-studio-text-dim hover:text-studio-text hover:bg-studio-surface/60 border border-transparent'
@@ -471,7 +451,7 @@ export default function Home() {
                 <ListMusic className="w-3.5 h-3.5" strokeWidth={1.75} /> {dict.playlist}
               </button>
               <button
-                onClick={() => { setSplitWorkspace(false); setCenterTab('library'); }}
+                onClick={() => { updateSplitWorkspace(false); setCenterTab('library'); }}
                 className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md transition-colors ${!splitWorkspace && centerTab === 'library'
                   ? 'bg-studio-surface text-studio-accent border border-studio-border'
                   : 'bg-transparent text-studio-text-dim hover:text-studio-text hover:bg-studio-surface/60 border border-transparent'
@@ -480,7 +460,7 @@ export default function Home() {
                 <Library className="w-3.5 h-3.5" strokeWidth={1.75} /> {dict.library}
               </button>
               <button
-                onClick={() => { setSplitWorkspace(false); setCenterTab('saved'); }}
+                onClick={() => { updateSplitWorkspace(false); setCenterTab('saved'); }}
                 className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md transition-colors ${!splitWorkspace && centerTab === 'saved'
                   ? 'bg-studio-surface text-studio-accent border border-studio-border'
                   : 'bg-transparent text-studio-text-dim hover:text-studio-text hover:bg-studio-surface/60 border border-transparent'
@@ -491,7 +471,7 @@ export default function Home() {
               <button
                 type="button"
                 data-testid="workspace-split-btn"
-                onClick={() => setSplitWorkspace((v) => !v)}
+                onClick={() => updateSplitWorkspace((v) => !v)}
                 className={`ml-auto flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-md transition-colors ${splitWorkspace
                   ? 'bg-studio-surface text-amber-400 border border-amber-500/40'
                   : 'bg-transparent text-studio-text-dim hover:text-studio-text hover:bg-studio-surface/60 border border-studio-border/60'
@@ -542,7 +522,7 @@ export default function Home() {
                   refreshKey={savedPlaylistsRefreshKey}
                   onLoadToQueue={handleLoadToQueue}
                   onAppendToQueue={handleAppendToQueue}
-                  onClose={() => { setSplitWorkspace(false); setCenterTab('playlist'); }}
+                  onClose={() => { updateSplitWorkspace(false); setCenterTab('playlist'); }}
                 />
               </div>
             </div>
@@ -554,7 +534,11 @@ export default function Home() {
           defaultWidth={330} minWidth={260} maxWidth={600} side="left"
           collapsed={schedulerCollapsed}
           onToggleCollapse={handleToggleScheduler}
-          storageKey="alom_panel_right_w"
+          persistedWidth={panelRightW}
+          onWidthChange={(w) => {
+            setPanelRightW(w);
+            saveUiPrefs({ panel_right_w: w });
+          }}
         >
           <div className="flex flex-col h-full overflow-hidden">
             {/* Right Panel Tab Bar */}
@@ -802,128 +786,15 @@ export default function Home() {
         onClose={() => setAdminDrawerOpen(false)}
       />
 
-      {/* Save Playlist Dialog - Enhanced with existing playlists */}
-      {showSaveDialog && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60">
-          <div className="bg-studio-surface border border-studio-border rounded-lg shadow-2xl p-6 w-[420px] max-h-[80vh] flex flex-col">
-            <h3 className="text-lg font-semibold text-studio-text mb-4">💾 {dict.saveDialog.title}</h3>
-
-            {/* Mode selector */}
-            <div className="flex gap-2 mb-4">
-              <button
-                onClick={() => { setSaveMode('new'); setSelectedPlaylistId(null); }}
-                className={`flex-1 text-xs font-semibold px-3 py-2 rounded transition-all ${saveMode === 'new'
-                  ? 'bg-studio-accent/20 text-studio-accent border border-studio-accent/40'
-                  : 'bg-studio-surface-2 text-studio-text-dim hover:text-studio-text border border-transparent'
-                  }`}
-              >
-                ✨ {dict.saveDialog.createNew}
-              </button>
-              <button
-                onClick={() => { setSaveMode('existing'); setSavePlaylistName(''); }}
-                className={`flex-1 text-xs font-semibold px-3 py-2 rounded transition-all ${saveMode === 'existing'
-                  ? 'bg-studio-accent/20 text-studio-accent border border-studio-accent/40'
-                  : 'bg-studio-surface-2 text-studio-text-dim hover:text-studio-text border border-transparent'
-                  }`}
-              >
-                📋 {dict.saveDialog.addToExisting}
-              </button>
-            </div>
-
-            {/* New playlist form */}
-            {saveMode === 'new' && (
-              <div className="mb-4">
-                <input
-                  type="text"
-                  value={savePlaylistName}
-                  onChange={(e) => setSavePlaylistName(e.target.value)}
-                  placeholder={dict.saveDialog.namePlaceholder}
-                  className="w-full bg-studio-bg border border-studio-border rounded px-3 py-2 text-sm text-studio-text"
-                  onKeyDown={(e) => e.key === 'Enter' && handleConfirmSave('append')}
-                  autoFocus
-                />
-              </div>
-            )}
-
-            {/* Existing playlists list */}
-            {saveMode === 'existing' && (
-              <div className="flex-1 overflow-y-auto mb-4 max-h-[300px] space-y-1">
-                {playlists.loading ? (
-                  <div className="text-center text-studio-text-dim text-sm py-4">{dict.saveDialog.loadingPlaylists}</div>
-                ) : playlists.playlists.length === 0 ? (
-                  <div className="text-center text-studio-text-dim text-sm py-4">
-                    {dict.saveDialog.noPlaylists}
-                  </div>
-                ) : (
-                  playlists.playlists.map((pl) => (
-                    <button
-                      key={pl.id}
-                      onClick={() => setSelectedPlaylistId(pl.id)}
-                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded text-left transition-all ${selectedPlaylistId === pl.id
-                        ? 'bg-studio-accent/15 border border-studio-accent/40'
-                        : 'bg-studio-surface-2/50 border border-transparent hover:bg-studio-surface-2'
-                        }`}
-                    >
-                      <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${selectedPlaylistId === pl.id
-                        ? 'border-studio-accent'
-                        : 'border-studio-text-dim/30'
-                        }`}>
-                        {selectedPlaylistId === pl.id && (
-                          <div className="w-2 h-2 rounded-full bg-studio-accent" />
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm text-studio-text truncate">
-                          {pl.is_favorite && '⭐ '}{pl.name}
-                        </div>
-                        <div className="text-[10px] text-studio-text-dim">
-                          {dict.saveDialog.tracksCount.replace('{count}', String(pl.track_count))}
-                        </div>
-                      </div>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
-
-            {/* Action buttons */}
-            <div className="flex justify-end gap-3 pt-3 border-t border-studio-border">
-              <button
-                onClick={() => setShowSaveDialog(false)}
-                className="px-4 py-2 text-sm text-studio-text-dim hover:text-studio-text transition-colors"
-              >
-                {dict.saveDialog.cancel}
-              </button>
-              {saveMode === 'new' ? (
-                <button
-                  onClick={() => handleConfirmSave('append')}
-                  disabled={!savePlaylistName.trim()}
-                  className="px-4 py-2 text-sm bg-studio-accent text-white rounded hover:bg-studio-accent/80 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  ✨ {dict.saveDialog.createAndSave}
-                </button>
-              ) : (
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => handleConfirmSave('append')}
-                    disabled={!selectedPlaylistId}
-                    className="px-4 py-2 text-sm bg-studio-info/20 text-studio-info rounded hover:bg-studio-info/30 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    📋 {dict.saveDialog.append}
-                  </button>
-                  <button
-                    onClick={() => handleConfirmSave('replace')}
-                    disabled={!selectedPlaylistId}
-                    className="px-4 py-2 text-sm bg-studio-warning/20 text-studio-warning rounded hover:bg-studio-warning/30 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    🔄 {dict.saveDialog.replace}
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Save Playlist Dialog */}
+      <SavePlaylistModal
+        open={showSaveDialog}
+        onClose={() => setShowSaveDialog(false)}
+        onSaved={() => {
+          setSavedPlaylistsRefreshKey((k) => k + 1);
+          setCenterTab('saved');
+        }}
+      />
     </div>
   );
 }

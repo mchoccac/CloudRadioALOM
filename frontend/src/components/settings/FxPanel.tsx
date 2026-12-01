@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../../lib/AuthContext';
 import { useI18n } from '../../lib/I18nContext';
+import { useToast } from '../../lib/ToastContext';
 
 interface EffectParam {
   name: string;
@@ -44,13 +45,13 @@ const BROADCAST_FM_PRESETS = [
 
 export function FxPanel({ onClose }: FxPanelProps) {
   const { dict, t } = useI18n();
+  const { confirm } = useToast();
   const [dspEnabled, setDspEnabled] = useState(true);
   const [effects, setEffects] = useState<EffectParam[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [liveIndicator, setLiveIndicator] = useState(false);
   const { accessToken } = useAuth();
 
@@ -375,9 +376,18 @@ export function FxPanel({ onClose }: FxPanelProps) {
           {saving ? dict.settingsFx.saving : dict.settingsFx.saveAll}
         </button>
         <button
-          onClick={() => setShowResetConfirm(true)}
+          onClick={async () => {
+            const ok = await confirm({
+              title: dict.settingsFx.resetConfirmTitle,
+              message: dict.settingsFx.resetConfirmBody,
+              confirmLabel: dict.settingsFx.resetYes,
+              cancelLabel: dict.common.cancel,
+              variant: 'danger',
+            });
+            if (ok) resetDefaults();
+          }}
           disabled={saving}
-          className="bg-studio-surface-2 text-studio-text-dim text-xs px-4 py-2 rounded hover:text-studio-text transition-colors disabled:opacity-50"
+          className="bg-studio-surface-2 hover:bg-studio-surface-3 text-studio-text border border-studio-border text-xs px-4 py-2 rounded transition-colors disabled:opacity-50"
         >
           {dict.settingsFx.reset}
         </button>
@@ -713,35 +723,6 @@ export function FxPanel({ onClose }: FxPanelProps) {
       <div className="text-[10px] text-studio-text-dim text-center">
         {dict.settingsFx.orderHint}
       </div>
-
-      {/* Reset confirmation dialog */}
-      {showResetConfirm && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60">
-          <div className="bg-studio-surface border border-studio-border rounded-lg shadow-2xl p-6 w-[360px]">
-            <h3 className="text-base font-semibold text-studio-text mb-2">{dict.settingsFx.resetConfirmTitle}</h3>
-            <p className="text-sm text-studio-text-dim mb-6">
-              {dict.settingsFx.resetConfirmBody}
-            </p>
-            <div className="flex justify-end gap-3">
-              <button
-                onClick={() => setShowResetConfirm(false)}
-                className="px-4 py-2 text-sm text-studio-text-dim hover:text-studio-text transition-colors"
-              >
-                {dict.common.cancel}
-              </button>
-              <button
-                onClick={() => {
-                  setShowResetConfirm(false);
-                  resetDefaults();
-                }}
-                className="px-4 py-2 text-sm bg-studio-warning/20 text-studio-warning rounded hover:bg-studio-warning/30 transition-colors"
-              >
-                {dict.settingsFx.resetYes}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

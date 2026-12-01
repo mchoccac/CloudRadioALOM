@@ -633,6 +633,43 @@ class RadioScheduler:
 
     # ─── Event execution ────────────────────────────────────────
 
+    async def _wait_for_voice_channel_free(
+        self,
+        engine,
+        timeout_sec: float = 45.0,
+        guard_window_sec: float = 5.0,
+        poll_interval_sec: float = 0.25,
+    ) -> None:
+        """Wait until any active/imminent voice track, teaser, or overlay finishes before starting a new overlay."""
+        is_vt_active = getattr(engine, "is_voice_track_active", None)
+        is_vt_imminent = getattr(engine, "is_voice_track_imminent", None)
+        is_overlay_active = getattr(engine, "is_overlay_active", None)
+        is_teaser_active = getattr(engine, "is_teaser_active", None)
+        if not any(callable(fn) for fn in (is_vt_active, is_vt_imminent, is_overlay_active, is_teaser_active)):
+            return
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, timeout_sec)
+        waited = False
+
+        while loop.time() < deadline:
+            busy = (
+                (callable(is_vt_active) and is_vt_active() is True)
+                or (callable(is_vt_imminent) and is_vt_imminent(guard_window_sec) is True)
+                or (callable(is_overlay_active) and is_overlay_active() is True)
+                or (callable(is_teaser_active) and is_teaser_active() is True)
+            )
+            if not busy:
+                if waited:
+                    logger.info("Voice channel free; resuming deferred scheduled overlay")
+                return
+            if not waited:
+                logger.info("Voice channel busy (voice track/overlay); deferring scheduled overlay")
+                waited = True
+            await asyncio.sleep(poll_interval_sec)
+
+        logger.warning("Timed out waiting for voice channel; proceeding with scheduled overlay")
+
     async def _execute_event(self, event: ScheduledEvent, engine):
         """Execute a scheduled event."""
         logger.info(f"Executing scheduled event: {event.name} ({event.action})")
@@ -650,6 +687,7 @@ class RadioScheduler:
                     engine.play_cart(event.intro_file)
 
                 if event.overlay:
+                    await self._wait_for_voice_channel_free(engine)
                     # Play as overlay (cart) - mixes over current audio with smooth ducking
                     logger.info(f"Playing overlay: {event.filename}")
                     duck_vol = event.playlist_volume if event.playlist_volume is not None else 0.25
@@ -710,6 +748,7 @@ class RadioScheduler:
 
                     if wav_path and tts_config:
                         if event.overlay:
+                            await self._wait_for_voice_channel_free(engine)
                             engine.play_tts_announcement(wav_path, config=tts_config)
                             logger.info(f"Time & Temp announcement played as overlay: {metadata}")
                         else:

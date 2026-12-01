@@ -109,6 +109,18 @@ async def mark_scan_started(
     return await _upsert_scan_state(session_factory, key, _update, station_id=station_id)
 
 
+async def mark_scan_stopped(
+    session_factory, key: str, station_id: int = 1
+) -> Dict[str, Any]:
+    """Mark a scan as inactive without updating last_completed_at (e.g. on error)."""
+    def _update(current: Dict[str, Any]) -> Dict[str, Any]:
+        nxt = dict(current)
+        nxt["active"] = False
+        return nxt
+
+    return await _upsert_scan_state(session_factory, key, _update, station_id=station_id)
+
+
 async def mark_scan_completed(
     session_factory, key: str, station_id: int = 1
 ) -> Dict[str, Any]:
@@ -117,6 +129,18 @@ async def mark_scan_completed(
         nxt = dict(current)
         nxt["active"] = False
         nxt["last_completed_at"] = _utc_now_iso()
+        return nxt
+
+    return await _upsert_scan_state(session_factory, key, _update, station_id=station_id)
+
+
+async def mark_scan_stopped(
+    session_factory, key: str, station_id: int = 1
+) -> Dict[str, Any]:
+    """Mark a scan as inactive without updating last_completed_at (e.g. on error)."""
+    def _update(current: Dict[str, Any]) -> Dict[str, Any]:
+        nxt = dict(current)
+        nxt["active"] = False
         return nxt
 
     return await _upsert_scan_state(session_factory, key, _update, station_id=station_id)

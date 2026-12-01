@@ -239,6 +239,7 @@ async def _run_schema_migrations(conn) -> None:
         ("music_tracks", "isrc", "VARCHAR(32) DEFAULT ''"),
         ("playlists", "is_smart", "BOOLEAN DEFAULT FALSE"),
         ("playlists", "rules_json", "TEXT"),
+        ("playlist_tracks", "segue_json", "TEXT"),
         ("scheduler_events", "sort_order", "INTEGER DEFAULT 0"),
     ]
     station_scoped_tables = [

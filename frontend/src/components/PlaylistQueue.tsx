@@ -4,11 +4,12 @@ import { useState } from 'react';
 import { QueueItem } from '@/lib/types';
 import { VoiceTrackerPanel } from './VoiceTrackerPanel';
 import { SegueEditorModal } from './SegueEditorModal';
+import { HookEditorPanel } from './HookEditorPanel';
 import { useToast } from '@/lib/ToastContext';
 import { useI18n } from '@/lib/I18nContext';
 import { RequirePermission } from '@/lib/RequirePermission';
 import { ConfirmDialog } from './ui/ConfirmDialog';
-import { ListMusic, Clock, Save, FolderOpen, Shuffle, Trash2, Crosshair, Loader2 } from 'lucide-react';
+import { ListMusic, Clock, Save, FolderOpen, Shuffle, Trash2, Crosshair, Loader2, Play, SlidersHorizontal, Scissors, X } from 'lucide-react';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -61,6 +62,30 @@ export function PlaylistQueue({
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [queueFilter, setQueueFilter] = useState('');
   const [contextMenu, setContextMenu] = useState<{ index: number; x: number; y: number } | null>(null);
+  const [editingHookTrack, setEditingHookTrack] = useState<React.ComponentProps<typeof HookEditorPanel>['track'] | null>(null);
+
+  const handleOpenHookEditor = async (index: number) => {
+    const item = items[index];
+    if (!item?.filename) return;
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/library/tracks/by-path?filepath=${encodeURIComponent(item.filename)}`
+      );
+      if (res.ok) {
+        const track = await res.json();
+        setEditingHookTrack(track);
+      } else if (res.status === 404) {
+        toast({
+          type: 'warning',
+          message: dict.playlistQueue.trackNotInLibrary || 'This track is not indexed in the Music Library.',
+        });
+      } else {
+        toast({ type: 'error', message: 'Failed to load track details' });
+      }
+    } catch {
+      toast({ type: 'error', message: 'Failed to load track details' });
+    }
+  };
 
   const handleDragStart = (index: number) => {
     setDragIndex(index);
@@ -456,35 +481,59 @@ export function PlaylistQueue({
         >
           <button
             type="button"
-            className="w-full text-left px-3 py-1.5 hover:bg-studio-surface-2 text-studio-text"
+            className="w-full flex items-center gap-2 text-left px-3 py-1.5 hover:bg-studio-surface-2 text-studio-text"
             onClick={() => {
               onSelect?.(contextMenu.index);
               setContextMenu(null);
             }}
           >
-            ▶️ {dict.nowPlaying?.playTitle || 'Play Now'}
+            <Play className="w-3.5 h-3.5 text-studio-accent" />
+            <span>{dict.nowPlaying?.playTitle || 'Play Now'}</span>
           </button>
           <button
             type="button"
-            className="w-full text-left px-3 py-1.5 hover:bg-studio-surface-2 text-studio-text"
+            className="w-full flex items-center gap-2 text-left px-3 py-1.5 hover:bg-studio-surface-2 text-studio-text"
             onClick={() => {
               setSegueIndex(contextMenu.index);
               setContextMenu(null);
             }}
           >
-            🎚️ {dict.playlistQueue.openSegueEditor}
+            <SlidersHorizontal className="w-3.5 h-3.5 text-studio-text-muted" />
+            <span>{dict.playlistQueue.openSegueEditor}</span>
           </button>
           <button
             type="button"
-            className="w-full text-left px-3 py-1.5 hover:bg-studio-surface-2 text-red-400"
+            data-testid="ctx-open-hook-editor"
+            className="w-full flex items-center gap-2 text-left px-3 py-1.5 hover:bg-studio-surface-2 text-studio-text"
+            onClick={() => {
+              const targetIndex = contextMenu.index;
+              setContextMenu(null);
+              void handleOpenHookEditor(targetIndex);
+            }}
+          >
+            <Scissors className="w-3.5 h-3.5 text-studio-accent" />
+            <span>{dict.playlistQueue.openHookEditor || 'Open Hook Editor'}</span>
+          </button>
+          <button
+            type="button"
+            className="w-full flex items-center gap-2 text-left px-3 py-1.5 hover:bg-studio-surface-2 text-red-400"
             onClick={() => {
               onRemove(contextMenu.index);
               setContextMenu(null);
             }}
           >
-            ✕ {dict.playlistQueue.removeFromQueue}
+            <X className="w-3.5 h-3.5" />
+            <span>{dict.playlistQueue.removeFromQueue}</span>
           </button>
         </div>
+      )}
+
+      {editingHookTrack && (
+        <HookEditorPanel
+          track={editingHookTrack}
+          onClose={() => setEditingHookTrack(null)}
+          onSaved={() => setEditingHookTrack(null)}
+        />
       )}
 
       <ConfirmDialog

@@ -208,6 +208,7 @@ async def _handle_ws_message(websocket: WebSocket, msg: dict, current_user=None,
     engine = get_engine(station_id)
 
     if action == "play":
+        await engine.async_hydrate_index_cue_points()
         engine.play()
         await websocket.send_json({"status": "ok", "action": "play"})
     elif action == "pause":
@@ -219,9 +220,11 @@ async def _handle_ws_message(websocket: WebSocket, msg: dict, current_user=None,
         await websocket.send_json({"status": "ok", "action": "stop"})
     elif action == "next":
         fade = msg.get("fade_out_ms", 0)
+        await engine.async_hydrate_index_cue_points(engine._current_index + 1)
         engine.next(fade_out_ms=fade)
         await websocket.send_json({"status": "ok", "action": "next"})
     elif action == "prev":
+        await engine.async_hydrate_index_cue_points(max(0, engine._current_index - 1))
         engine.prev()
         await websocket.send_json({"status": "ok", "action": "prev"})
     elif action == "jump_to_queue":
@@ -229,6 +232,7 @@ async def _handle_ws_message(websocket: WebSocket, msg: dict, current_user=None,
         if index < 0:
             await websocket.send_json({"error": "Invalid index"})
             return
+        await engine.async_hydrate_index_cue_points(index)
         success = engine.play_index(index)
         await websocket.send_json({"status": "ok" if success else "failed", "action": "jump_to_queue"})
     elif action == "seek":

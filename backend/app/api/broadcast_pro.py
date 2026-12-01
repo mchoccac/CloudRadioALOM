@@ -3,13 +3,15 @@ Broadcast Pro API — Multi-Encoder Streaming, AUX Players, Song Requests & Audi
 """
 
 import json
+import os
 import re
 import time
-from typing import Dict, Any, Optional
+from pathlib import Path
+from typing import Dict, Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import (
@@ -22,7 +24,7 @@ from app.auth.deps import (
 )
 from app.database import get_session
 from app.engine.aux_player import get_aux_manager
-from app.models.models import AppSetting, AuditLogDB, BroadcastEncoderDB, SongRequestDB, StationDB, User
+from app.models.models import AppSetting, AuditLogDB, BroadcastEncoderDB, MusicTrack, SongRequestDB, StationDB, User
 from app.services.audit_logger import audit_logs_to_csv, record_audit
 from app.services.encoder_manager import get_encoder_manager
 from app.services.hls_streamer import get_hls_streamer
@@ -305,6 +307,159 @@ async def get_hls_segment(segment_name: str):
 
 
 # ─── AUX Player Endpoints ─────────────────────────────────────────────────────
+
+_EXTRA_MEDIA_ROOTS = ("/mivideo", "/karaoke", "/dwhelper")
+
+
+async def _get_allowed_aux_roots(station_id: int, session: AsyncSession) -> List[Path]:
+    """Return deduplicated, existing root directories allowed for AUX browsing."""
+    from app.config import settings
+    from app.api.library import _parse_scan_paths
+
+    candidates: List[str] = [settings.audio_dir]
+    res = await session.execute(
+        select(AppSetting).where(
+            AppSetting.station_id == station_id,
+            AppSetting.key == "library_scan_paths",
+        )
+    )
+    setting = res.scalar_one_or_none()
+    if setting and setting.value:
+        candidates.extend(_parse_scan_paths(setting.value))
+    candidates.extend(_EXTRA_MEDIA_ROOTS)
+
+    roots: List[Path] = []
+    seen = set()
+    for raw in candidates:
+        try:
+            resolved = Path(raw).resolve()
+        except OSError:
+            continue
+        if resolved.is_dir() and str(resolved) not in seen:
+            seen.add(str(resolved))
+            roots.append(resolved)
+    return roots
+
+
+def _is_within_roots(target: Path, roots: List[Path]) -> bool:
+    return any(target == root or target.is_relative_to(root) for root in roots)
+
+
+@router.get("/aux/browse", dependencies=[Depends(get_current_user)])
+async def aux_browse(
+    q: str = Query("", description="Path starting with '/' to browse folders, or search query"),
+    limit: int = Query(30, ge=1, le=50),
+    station_id: int = Depends(get_current_station_id),
+    session: AsyncSession = Depends(get_session),
+):
+    """Fast, single-level folder autocomplete (when q starts with '/') or MusicTrack search."""
+    from app.services.library_scanner import ALL_SUPPORTED_EXTENSIONS
+
+    query = q.strip()
+    allowed_roots = await _get_allowed_aux_roots(station_id, session)
+
+    def _root_items(prefix: str = "") -> List[Dict[str, Any]]:
+        pref_low = prefix.lower()
+        items = []
+        for root in allowed_roots:
+            root_str = str(root)
+            if not pref_low or root.name.lower().startswith(pref_low) or root_str.lower().startswith(f"/{pref_low}"):
+                items.append({
+                    "type": "dir",
+                    "name": root.name or root_str,
+                    "path": f"{root_str.rstrip('/')}/",
+                })
+        return items[:limit]
+
+    if not query:
+        return {"items": _root_items()}
+
+    if query.startswith("/"):
+        if query == "/":
+            return {"items": _root_items()}
+
+        if query.endswith("/"):
+            dir_part = query.rstrip("/") or "/"
+            prefix = ""
+        else:
+            last_slash = query.rfind("/")
+            dir_part = query[:last_slash] or "/"
+            prefix = query[last_slash + 1 :]
+
+        # Top-level root prefix typing like "/mivi"
+        if dir_part == "/":
+            return {"items": _root_items(prefix)}
+
+        try:
+            target_dir = Path(dir_part).resolve()
+        except OSError:
+            raise HTTPException(status_code=400, detail="Invalid path")
+
+        if not _is_within_roots(target_dir, allowed_roots):
+            raise HTTPException(status_code=403, detail="Path is outside allowed media directories")
+
+        if not target_dir.is_dir():
+            return {"items": []}
+
+        pref_low = prefix.lower()
+        dirs: List[Dict[str, Any]] = []
+        files: List[Dict[str, Any]] = []
+        try:
+            with os.scandir(target_dir) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith("."):
+                        continue
+                    if pref_low and not name.lower().startswith(pref_low):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        dirs.append({
+                            "type": "dir",
+                            "name": name,
+                            "path": f"{str(target_dir / name).rstrip('/')}/",
+                        })
+                    elif entry.is_file(follow_symlinks=False):
+                        if Path(name).suffix.lower() in ALL_SUPPORTED_EXTENSIONS:
+                            files.append({
+                                "type": "file",
+                                "name": name,
+                                "path": str(target_dir / name),
+                            })
+        except OSError:
+            return {"items": []}
+
+        dirs.sort(key=lambda x: x["name"].lower())
+        files.sort(key=lambda x: x["name"].lower())
+        return {"items": (dirs + files)[:limit]}
+
+    # Non-slash mode: fast DB lookup in MusicTrack
+    like_pattern = f"%{query}%"
+    stmt = (
+        select(MusicTrack)
+        .where(
+            MusicTrack.station_id == station_id,
+            or_(
+                MusicTrack.title.ilike(like_pattern),
+                MusicTrack.artist.ilike(like_pattern),
+                MusicTrack.filename.ilike(like_pattern),
+                MusicTrack.filepath.ilike(like_pattern),
+            ),
+        )
+        .order_by(MusicTrack.artist.asc(), MusicTrack.title.asc())
+        .limit(limit)
+    )
+    res = await session.execute(stmt)
+    tracks = res.scalars().all()
+    items = [
+        {
+            "type": "file",
+            "name": f"{t.artist} — {t.title}" if (t.artist and t.title) else t.filename,
+            "path": t.filepath,
+        }
+        for t in tracks
+    ]
+    return {"items": items}
+
 
 @router.get("/aux/status", dependencies=[Depends(get_current_user)])
 async def aux_status():

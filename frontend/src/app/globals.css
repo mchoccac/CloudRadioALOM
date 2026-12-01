@@ -11,6 +11,7 @@
     --studio-bg-rgb: 15 17 21;
     --studio-surface-rgb: 22 25 31;
     --studio-surface-2-rgb: 31 35 43;
+    --studio-surface-3-rgb: 42 48 60;
     --studio-border-rgb: 44 49 60;
     --studio-text-rgb: 229 233 240;
     --studio-text-dim-rgb: 143 153 170;
@@ -37,6 +38,7 @@
     --studio-bg-rgb: 242 244 247;
     --studio-surface-rgb: 255 255 255;
     --studio-surface-2-rgb: 233 237 242;
+    --studio-surface-3-rgb: 220 226 234;
     --studio-border-rgb: 207 214 224;
     --studio-text-rgb: 17 24 39;
     --studio-text-dim-rgb: 75 85 99;

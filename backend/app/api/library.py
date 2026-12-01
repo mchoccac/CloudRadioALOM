@@ -35,6 +35,7 @@ from app.services.scan_state import (
     get_scan_state,
     mark_scan_completed,
     mark_scan_started,
+    mark_scan_stopped,
 )
 from app.utils.waveform import generate_waveform_peaks
 from app.api.settings import _set_setting
@@ -198,6 +199,55 @@ async def list_tracks(
     )
 
 
+@router.get("/tracks/by-path", response_model=MusicTrackResponse)
+async def get_track_by_path(
+    filepath: str = Query(..., description="Absolute filepath or filename of the track"),
+    station_id: int = Depends(get_current_station_id),
+    db: AsyncSession = Depends(get_session),
+):
+    """Look up a single music library track by its filepath or filename."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+    from app.config import settings
+
+    raw_path = filepath.strip()
+    if not raw_path:
+        raise HTTPException(status_code=400, detail="filepath is required")
+
+    candidates = [raw_path]
+    resolved_audio_path = str(Path(settings.audio_dir) / raw_path)
+    if resolved_audio_path not in candidates:
+        candidates.append(resolved_audio_path)
+
+    track = None
+    for candidate in candidates:
+        res = await db.execute(
+            select(MusicTrack)
+            .options(selectinload(MusicTrack.tags))
+            .where(MusicTrack.station_id == station_id, MusicTrack.filepath == candidate)
+            .limit(1)
+        )
+        track = res.scalar_one_or_none()
+        if track:
+            break
+
+    if not track:
+        basename = Path(raw_path).name
+        if basename:
+            res = await db.execute(
+                select(MusicTrack)
+                .options(selectinload(MusicTrack.tags))
+                .where(MusicTrack.station_id == station_id, MusicTrack.filename == basename)
+                .limit(1)
+            )
+            track = res.scalar_one_or_none()
+
+    if not track:
+        raise HTTPException(status_code=404, detail="Track not found in library")
+
+    return MusicTrackResponse.model_validate(track)
+
+
 @router.get("/tracks/{track_id}", response_model=MusicTrackResponse)
 async def get_track(track_id: str, db: AsyncSession = Depends(get_session)):
     """Get a single track by its ID."""
@@ -241,6 +291,22 @@ async def update_track(
 
     await db.commit()
     await db.refresh(track)
+
+    if any(k in update_data for k in ("cue_in_ms", "intro_ms", "mix_out_ms", "cue_out_ms")):
+        try:
+            from app.engine.radio_engine import get_engine
+            engine = get_engine(track.station_id)
+            engine.sync_track_cue_points(
+                track_id=track.id,
+                filepath=track.filepath,
+                cue_in_ms=track.cue_in_ms or 0,
+                intro_ms=track.intro_ms or 0,
+                mix_out_ms=track.mix_out_ms if track.mix_out_ms is not None else -1,
+                cue_out_ms=track.cue_out_ms if track.cue_out_ms is not None else -1,
+            )
+        except Exception as e:
+            logger.warning(f"Failed to sync cue points to live queue: {e}")
+
     return MusicTrackResponse.model_validate(track)
 
 
@@ -337,6 +403,21 @@ async def auto_trim_track(
     track.silence_trimmed = True
     await db.commit()
     await db.refresh(track)
+
+    try:
+        from app.engine.radio_engine import get_engine
+        engine = get_engine(track.station_id)
+        engine.sync_track_cue_points(
+            track_id=track.id,
+            filepath=track.filepath,
+            cue_in_ms=track.cue_in_ms or 0,
+            intro_ms=track.intro_ms or 0,
+            mix_out_ms=track.mix_out_ms if track.mix_out_ms is not None else -1,
+            cue_out_ms=track.cue_out_ms if track.cue_out_ms is not None else -1,
+        )
+    except Exception as e:
+        logger.warning(f"Failed to sync cue points to live queue: {e}")
+
     return MusicTrackResponse.model_validate(track)
 
 
@@ -643,17 +724,19 @@ async def _run_lufs_scan_task(max_workers: int):
 
     scanner = _get_lufs_scanner()
     scanner._max_workers = max_workers
-    completed_normally = False
+    scan_result = None
     try:
-        await scanner.scan_all(max_workers=max_workers)
-        completed_normally = True
+        scan_result = await scanner.scan_all(max_workers=max_workers)
     except asyncio.CancelledError:
         logger.info("LUFS scan task cancelled; state kept active for auto-resume")
         raise
     finally:
         _lufs_scan_in_progress = False
-        if completed_normally:
-            await mark_scan_completed(get_session_sync(), SCAN_LUFS_STATE_KEY)
+        if scan_result is not None:
+            if scan_result.get("status") == "completed":
+                await mark_scan_completed(get_session_sync(), SCAN_LUFS_STATE_KEY)
+            else:
+                await mark_scan_stopped(get_session_sync(), SCAN_LUFS_STATE_KEY)
 
 
 async def _launch_lufs_scan(max_workers: int, *, is_resume: bool = False):
@@ -723,6 +806,8 @@ async def get_lufs_scan_status(
         "is_scanning": _lufs_scan_in_progress,
         "total": scanner._total,
         "analyzed": scanner._analyzed,
+        "skipped": getattr(scanner, "_skipped", 0),
+        "last_error": getattr(scanner, "_last_error", None),
         "max_workers": max_workers,
         "last_started_at": state.get("last_started_at"),
         "last_completed_at": state.get("last_completed_at"),

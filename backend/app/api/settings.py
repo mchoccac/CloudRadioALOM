@@ -558,6 +558,9 @@ class UISettings(BaseModel):
     theme: str = Field(default="dark", description="Studio UI theme: dark | light")
     language: str = Field(default="en", description="UI language: es | en")
     tour_completed: bool = Field(default=False, description="Whether Getting Started tour was completed")
+    split_workspace: bool = Field(default=False, description="Split workspace view state")
+    panel_left_w: int = Field(default=320, ge=240, le=600, description="Left panel width in pixels")
+    panel_right_w: int = Field(default=330, ge=260, le=600, description="Right panel width in pixels")
 
 
 UI_DEFAULTS = {
@@ -569,6 +572,9 @@ UI_DEFAULTS = {
     "ui_theme": "dark",
     "ui_language": "en",
     "ui_tour_completed": "false",
+    "ui_split_workspace": "false",
+    "ui_panel_left_w": "320",
+    "ui_panel_right_w": "330",
 }
 
 UI_DESCRIPTIONS = {
@@ -580,6 +586,9 @@ UI_DESCRIPTIONS = {
     "ui_theme": "Studio UI theme (dark/light)",
     "ui_language": "Studio UI language (es/en)",
     "ui_tour_completed": "Getting Started tour completion state",
+    "ui_split_workspace": "Split workspace view state",
+    "ui_panel_left_w": "Left panel width in pixels",
+    "ui_panel_right_w": "Right panel width in pixels",
 }
 
 
@@ -595,8 +604,13 @@ async def get_ui_settings(
         if val is None:
             val = default
         short_key = key.replace("ui_", "")
-        if short_key in ["cartwall_collapsed", "scheduler_collapsed", "waveform_enabled", "tour_completed"]:
+        if short_key in ["cartwall_collapsed", "scheduler_collapsed", "waveform_enabled", "tour_completed", "split_workspace"]:
             result[short_key] = val.lower() == "true"
+        elif short_key in ["panel_left_w", "panel_right_w"]:
+            try:
+                result[short_key] = int(val)
+            except (TypeError, ValueError):
+                result[short_key] = int(default)
         else:
             result[short_key] = val
     return UISettings(**result)
@@ -618,6 +632,9 @@ async def update_ui_settings(
         "theme": "ui_theme",
         "language": "ui_language",
         "tour_completed": "ui_tour_completed",
+        "split_workspace": "ui_split_workspace",
+        "panel_left_w": "ui_panel_left_w",
+        "panel_right_w": "ui_panel_right_w",
     }
     for field, key in mapping.items():
         if field in settings:

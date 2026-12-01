@@ -19,6 +19,7 @@ export function LibrarySettingsPanel({ onClose: _onClose }: Props) {
   const [isLufsScanning, setIsLufsScanning] = useState(false);
   const [targetLufs, setTargetLufs] = useState(-16.0);
   const [lufsStatusMessage, setLufsStatusMessage] = useState<string | null>(null);
+  const [lufsErrorMessage, setLufsErrorMessage] = useState<string | null>(null);
   const [lufsProgress, setLufsProgress] = useState<{ total: number; analyzed: number } | null>(null);
   const [lufsLastRun, setLufsLastRun] = useState<{ startedAt?: string | null; completedAt?: string | null }>({});
   const [maxWorkers, setMaxWorkers] = useState(4);
@@ -79,7 +80,12 @@ export function LibrarySettingsPanel({ onClose: _onClose }: Props) {
         const res = await fetch(`${apiBase}/api/library/scan-lufs/status`);
         if (res.ok) {
           const data = await res.json();
-          setIsLufsScanning(Boolean(data.is_scanning));
+          const scanning = Boolean(data.is_scanning);
+          setIsLufsScanning(scanning);
+          if (!scanning) {
+            setLufsStatusMessage(null);
+          }
+          setLufsErrorMessage(data.last_error || null);
           if (data.total > 0) {
             setLufsProgress({ total: data.total, analyzed: data.analyzed });
           }
@@ -206,6 +212,7 @@ export function LibrarySettingsPanel({ onClose: _onClose }: Props) {
   const handleLufsScan = async () => {
     setIsLufsScanning(true);
     setLufsStatusMessage(null);
+    setLufsErrorMessage(null);
     const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
     try {
       const res = await fetch(`${apiBase}/api/library/scan-lufs`, {
@@ -218,9 +225,8 @@ export function LibrarySettingsPanel({ onClose: _onClose }: Props) {
       showToast(`Saved parallel workers: ${maxWorkers}`);
     } catch (err) {
       console.error('LUFS scan error:', err);
-      showToast('Error starting LUFS analysis.');
-    } finally {
       setIsLufsScanning(false);
+      showToast('Error starting LUFS analysis.');
     }
   };
 
@@ -409,6 +415,12 @@ export function LibrarySettingsPanel({ onClose: _onClose }: Props) {
             {lufsStatusMessage && (
               <div className="text-xs text-studio-accent bg-studio-accent/10 border border-studio-accent/20 rounded-md px-3 py-2">
                 {lufsStatusMessage}
+              </div>
+            )}
+
+            {lufsErrorMessage && (
+              <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/30 rounded-md px-3 py-2">
+                {lufsErrorMessage}
               </div>
             )}
 

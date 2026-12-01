@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react';
 
 export type ToastType = 'info' | 'success' | 'warning' | 'error';
 
@@ -67,6 +67,19 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  useEffect(() => {
+    if (!pendingConfirm) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        e.preventDefault();
+        resolveConfirm(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [pendingConfirm, resolveConfirm]);
+
   const toast = useCallback((opts: ToastOptions | string) => {
     const normalized: ToastOptions = typeof opts === 'string' ? { message: opts, type: 'info' } : opts;
     const id = nextToastId++;
@@ -116,11 +129,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           data-testid="confirm-dialog"
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-[10001] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-[10020] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
           onClick={() => resolveConfirm(false)}
         >
           <div
-            className="w-full max-w-sm rounded-xl border border-studio-border bg-studio-surface shadow-2xl p-5 space-y-4"
+            className="w-full max-w-sm rounded-xl border border-studio-border bg-studio-surface text-studio-text shadow-2xl p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             {pendingConfirm.title && (
@@ -134,7 +147,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 type="button"
                 data-testid="confirm-dialog-cancel"
                 onClick={() => resolveConfirm(false)}
-                className="px-3 py-1.5 rounded-lg border border-studio-border bg-studio-surface-2 hover:bg-studio-surface text-xs font-medium text-studio-text-dim hover:text-studio-text transition-colors"
+                className="px-3 py-1.5 rounded-lg border border-studio-border bg-studio-surface-2 hover:bg-studio-surface-3 text-xs font-medium text-studio-text transition-colors"
               >
                 {pendingConfirm.cancelLabel || 'Cancel'}
               </button>
@@ -144,8 +157,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 onClick={() => resolveConfirm(true)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
                   pendingConfirm.variant === 'danger'
-                    ? 'bg-red-500 hover:bg-red-600 text-white'
-                    : 'bg-studio-accent hover:bg-studio-accent/90 text-white'
+                    ? 'bg-red-600 hover:bg-red-700 text-white border border-red-700/40'
+                    : 'bg-studio-accent hover:bg-studio-accent-hover text-white'
                 }`}
               >
                 {pendingConfirm.confirmLabel || 'Confirm'}
@@ -156,23 +169,23 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       )}
       <div
         data-testid="toast-container"
-        className="fixed bottom-4 right-4 z-[10000] flex flex-col gap-2 max-w-md pointer-events-none"
+        className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[10010] flex flex-col items-center gap-2.5 min-w-[320px] max-w-lg pointer-events-none"
       >
         {toasts.map((t) => (
           <div
             key={t.id}
             role="alert"
-            className={`pointer-events-auto flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg border shadow-2xl text-xs ${borderClass(t.type)}`}
+            className={`pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-lg border shadow-2xl text-sm ${borderClass(t.type)}`}
           >
             <span className={`w-1.5 self-stretch rounded-full shrink-0 ${accentBadgeClass(t.type)}`} />
-            <div className="flex-1 whitespace-pre-line break-words text-studio-text">
-              {t.title && <div className="font-bold mb-0.5 text-studio-text">{t.title}</div>}
-              <div>{t.message}</div>
+            <div className="flex-1 whitespace-pre-line break-words text-studio-text leading-snug">
+              {t.title && <div className="font-semibold mb-0.5 text-studio-text">{t.title}</div>}
+              <div className="font-medium">{t.message}</div>
             </div>
             <button
               type="button"
               onClick={() => dismiss(t.id)}
-              className="text-studio-text-dim hover:text-studio-text shrink-0 px-1"
+              className="text-studio-text-dim hover:text-studio-text shrink-0 px-1.5 py-0.5 text-sm leading-none"
               aria-label="Close notification"
             >
               ✕

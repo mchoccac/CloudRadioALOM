@@ -99,7 +99,55 @@ class TrackData:
     do_not_send_title: bool = False
     do_not_update_playcount: bool = False
     treat_as_voice: bool = False
+    segue: Optional[Dict[str, Any]] = None
 
+
+def _track_from_dict(data: Dict[str, Any]) -> TrackData:
+    """Build a TrackData instance from a Redis/local-queue dict, preserving cue points."""
+    return TrackData(
+        id=data.get("id", ""),
+        filename=data.get("filename", ""),
+        artist=data.get("artist", "Unknown"),
+        title=data.get("title", "Unknown"),
+        album=data.get("album", ""),
+        duration=data.get("duration", 0.0),
+        is_scheduled=data.get("is_scheduled", False),
+        voice_track_id=data.get("voice_track_id"),
+        vt_filename=data.get("vt_filename"),
+        vt_intro_overlap=data.get("vt_intro_overlap", 0.0),
+        vt_outro_overlap=data.get("vt_outro_overlap", 0.0),
+        integrated_lufs=data.get("integrated_lufs"),
+        file_type=data.get("file_type", "Music"),
+        cue_in_ms=int(data.get("cue_in_ms", 0) or 0),
+        intro_ms=int(data.get("intro_ms", 0) or 0),
+        mix_out_ms=int(data.get("mix_out_ms", -1) if data.get("mix_out_ms") is not None else -1),
+        cue_out_ms=int(data.get("cue_out_ms", -1) if data.get("cue_out_ms") is not None else -1),
+        segue=data.get("segue"),
+    )
+
+
+def _track_to_dict(track: TrackData) -> Dict[str, Any]:
+    """Serialize a TrackData instance for Redis local queue persistence."""
+    return {
+        "id": getattr(track, "id", ""),
+        "filename": getattr(track, "filename", ""),
+        "artist": getattr(track, "artist", "Unknown"),
+        "title": getattr(track, "title", "Unknown"),
+        "album": getattr(track, "album", ""),
+        "duration": getattr(track, "duration", 0.0),
+        "is_scheduled": getattr(track, "is_scheduled", False),
+        "voice_track_id": getattr(track, "voice_track_id", None),
+        "vt_filename": getattr(track, "vt_filename", None),
+        "vt_intro_overlap": getattr(track, "vt_intro_overlap", 0.0),
+        "vt_outro_overlap": getattr(track, "vt_outro_overlap", 0.0),
+        "integrated_lufs": getattr(track, "integrated_lufs", None),
+        "file_type": getattr(track, "file_type", "Music"),
+        "cue_in_ms": int(getattr(track, "cue_in_ms", 0) or 0),
+        "intro_ms": int(getattr(track, "intro_ms", 0) or 0),
+        "mix_out_ms": int(getattr(track, "mix_out_ms", -1)),
+        "cue_out_ms": int(getattr(track, "cue_out_ms", -1)),
+        "segue": getattr(track, "segue", None),
+    }
 
 
 class PyAVPlayer:
@@ -185,6 +233,7 @@ class PyAVPlayer:
                 self._total_frames_decoded = 0
                 self._total_packets_read = 0
                 self._sample_buffer = np.array([], dtype=np.int16)
+                self._seek_aligned = (self.seek_position <= 0)
 
                 logger.debug(
                     f"PyAVPlayer started: {self.filepath} "
@@ -267,6 +316,17 @@ class PyAVPlayer:
                 self._total_frames_decoded += len(frames)
 
                 for frame in frames:
+                    if not getattr(self, "_seek_aligned", True):
+                        frame_t = None
+                        if frame.time is not None:
+                            frame_t = float(frame.time)
+                        elif frame.pts is not None and self._stream and self._stream.time_base:
+                            frame_t = float(frame.pts * self._stream.time_base)
+                        if frame_t is not None:
+                            if frame_t + 0.05 < self.seek_position:
+                                continue
+                            self._seek_aligned = True
+
                     # Resample to our target format
                     resampled_frames = self._resampler.resample(frame)
 
@@ -502,6 +562,11 @@ def get_audio_duration(filepath: str) -> float:
             stream = container.streams.audio[0]
             if stream.duration and stream.time_base:
                 duration = float(stream.duration * stream.time_base)
+            elif container.duration:
+                duration = float(container.duration / av.time_base)
+            else:
+                duration = 0.0
+            if duration > 0.0:
                 container.close()
                 container = None
                 f.close()
@@ -838,20 +903,7 @@ class RadioEngine:
             import json
             data = {
                 "current_index": self._current_index,
-                "queue": [
-                    {
-                        "id": getattr(track, 'id', ""),
-                        "filename": getattr(track, 'filename', ""),
-                        "artist": getattr(track, 'artist', "Unknown"),
-                        "title": getattr(track, 'title', "Unknown"),
-                        "duration": getattr(track, 'duration', 0.0),
-                        "is_scheduled": getattr(track, 'is_scheduled', False),
-                        "voice_track_id": getattr(track, 'voice_track_id', None),
-                        "vt_filename": getattr(track, 'vt_filename', None),
-                        "vt_intro_overlap": getattr(track, 'vt_intro_overlap', 0.0),
-                        "vt_outro_overlap": getattr(track, 'vt_outro_overlap', 0.0)
-                    } for track in self._queue
-                ]
+                "queue": [_track_to_dict(track) for track in self._queue],
             }
             self.redis_sync.set("radio_local_queue", json.dumps(data))
         except Exception as e:
@@ -868,18 +920,7 @@ class RadioEngine:
                 with self._lock:
                     self._queue.clear()
                     for t in data.get("queue", []):
-                        self._queue.append(TrackData(
-                            id=t.get("id", ""),
-                            filename=t.get("filename", ""),
-                            artist=t.get("artist", "Unknown"),
-                            title=t.get("title", "Unknown"),
-                            duration=t.get("duration", 0.0),
-                            is_scheduled=t.get("is_scheduled", False),
-                            voice_track_id=t.get("voice_track_id"),
-                            vt_filename=t.get("vt_filename"),
-                            vt_intro_overlap=t.get("vt_intro_overlap", 0.0),
-                            vt_outro_overlap=t.get("vt_outro_overlap", 0.0)
-                        ))
+                        self._queue.append(_track_from_dict(t))
                     self._current_index = data.get("current_index", -1)
 
                     # Sanity check: verify that referenced Voice Track files exist on disk.
@@ -1722,19 +1763,7 @@ class RadioEngine:
                         if item_json:
                             import json
                             data = json.loads(item_json)
-                            track = TrackData(
-                                id=data.get("id", ""),
-                                filename=data.get("filename", ""),
-                                artist=data.get("artist", "Unknown"),
-                                title=data.get("title", "Unknown"),
-                                duration=data.get("duration", 0.0),
-                                is_scheduled=data.get("is_scheduled", False),
-                                voice_track_id=data.get("voice_track_id"),
-                                vt_filename=data.get("vt_filename"),
-                                vt_intro_overlap=data.get("vt_intro_overlap", 0.0),
-                                vt_outro_overlap=data.get("vt_outro_overlap", 0.0)
-                            )
-                            self._queue.append(track)
+                            self._queue.append(_track_from_dict(data))
                             self.save_local_queue()
                     except Exception as e:
                         logger.error(f"Error popping from Redis queue in play(): {e}")
@@ -1963,6 +1992,7 @@ class RadioEngine:
                 self._broadcast_status()
             return
 
+        self._hydrate_track_cue_points_sync(track)
         cue_in_sec = (track.cue_in_ms / 1000.0) if getattr(track, "cue_in_ms", 0) > 0 else 0.0
         self._music_player = PyAVPlayer(filepath, volume=self._volume, seek_position=cue_in_sec)
         self._music_player.start()
@@ -2163,19 +2193,7 @@ class RadioEngine:
                         if item_json:
                             import json
                             data = json.loads(item_json)
-                            track = TrackData(
-                                id=data.get("id", ""),
-                                filename=data.get("filename", ""),
-                                artist=data.get("artist", "Unknown"),
-                                title=data.get("title", "Unknown"),
-                                duration=data.get("duration", 0.0),
-                                is_scheduled=data.get("is_scheduled", False),
-                                voice_track_id=data.get("voice_track_id"),
-                                vt_filename=data.get("vt_filename"),
-                                vt_intro_overlap=data.get("vt_intro_overlap", 0.0),
-                                vt_outro_overlap=data.get("vt_outro_overlap", 0.0)
-                            )
-                            self._queue.append(track)
+                            self._queue.append(_track_from_dict(data))
                             self.save_local_queue()
                     except Exception as e:
                         logger.error(f"Error popping from Redis queue: {e}")
@@ -2245,19 +2263,7 @@ class RadioEngine:
                             item_json = self.redis_sync.lpop(self.queue_key)
                             if item_json:
                                 data = json.loads(item_json)
-                                track = TrackData(
-                                    id=data.get("id", ""),
-                                    filename=data.get("filename", ""),
-                                    artist=data.get("artist", "Unknown"),
-                                    title=data.get("title", "Unknown"),
-                                    duration=data.get("duration", 0.0),
-                                    is_scheduled=data.get("is_scheduled", False),
-                                    voice_track_id=data.get("voice_track_id"),
-                                    vt_filename=data.get("vt_filename"),
-                                    vt_intro_overlap=data.get("vt_intro_overlap", 0.0),
-                                    vt_outro_overlap=data.get("vt_outro_overlap", 0.0)
-                                )
-                                self._queue.append(track)
+                                self._queue.append(_track_from_dict(data))
                             else:
                                 break
                     except Exception as e:
@@ -2375,20 +2381,9 @@ class RadioEngine:
                         current_track = self._queue[self._current_index]
 
                         # Check Voice Track trigger
-                        if current_track.voice_track_id and not self._vt_triggered:
-                            # If intro_overlap is 0 (default), use the VT duration as the overlap
-                            # so the VT plays fully before the song ends.
-                            vt_overlap = current_track.vt_intro_overlap
-                            if vt_overlap <= 0 and current_track.vt_filename:
-                                vt_path = str(Path(settings.audio_dir) / "voice_tracks" / current_track.vt_filename)
-                                if os.path.exists(vt_path):
-                                    vt_dur = get_audio_duration(vt_path)
-                                    if vt_dur > 0:
-                                        vt_overlap = vt_dur
-                            vt_trigger_pos = duration - vt_overlap
-                            if position >= vt_trigger_pos:
-                                logger.info(f"Voice track triggered at {position:.1f}s (overlap={vt_overlap:.1f}s)")
-                                self._start_voice_track(current_track)
+                        if self._should_trigger_voice_track(current_track, position, duration):
+                            logger.info(f"Voice track triggered at {position:.1f}s")
+                            self._start_voice_track(current_track)
 
                         # Check Crossfade trigger
                         if not self._crossfading:
@@ -2456,6 +2451,70 @@ class RadioEngine:
         if self._crossfade_monitor_thread and self._crossfade_monitor_thread.is_alive():
             self._crossfade_monitor_thread.join(timeout=1.0)
             self._crossfade_monitor_thread = None
+
+    def _resolve_vt_trigger_pos(self, track: TrackData, duration: float) -> float:
+        """Compute the playback position (in seconds) when a track's voice track should start."""
+        vt_overlap = getattr(track, "vt_intro_overlap", 0.0) or 0.0
+        if vt_overlap <= 0 and getattr(track, "vt_filename", None):
+            vt_path = str(Path(settings.audio_dir) / "voice_tracks" / track.vt_filename)
+            if os.path.exists(vt_path):
+                vt_dur = get_audio_duration(vt_path)
+                if vt_dur > 0:
+                    vt_overlap = vt_dur
+        return max(0.0, duration - vt_overlap)
+
+    def is_voice_track_active(self) -> bool:
+        """Return True while a voice track is currently playing."""
+        with self._lock:
+            return bool(self._vt_active)
+
+    def is_overlay_active(self) -> bool:
+        """Return True while any overlay cart/TTS player is running."""
+        with self._lock:
+            return any(
+                cart.get("player") is not None and cart["player"].is_running()
+                for cart in self._cart_players.values()
+            )
+
+    def is_teaser_active(self) -> bool:
+        """Return True while the currently playing queue track is a generated Teaser."""
+        with self._lock:
+            if self._state != PlaybackState.playing:
+                return False
+            if not (0 <= self._current_index < len(self._queue)):
+                return False
+            track = self._queue[self._current_index]
+            norm_path = (getattr(track, "filename", "") or "").replace("\\", "/").lower()
+            title = getattr(track, "title", "") or ""
+            return "/teasers/" in norm_path or title.startswith("🎵 Coming up...")
+
+    def is_voice_track_imminent(self, window_sec: float = 5.0) -> bool:
+        """Return True if the current track has a pending voice track starting within window_sec."""
+        with self._lock:
+            if self._state != PlaybackState.playing or self._vt_triggered:
+                return False
+            if not (0 <= self._current_index < len(self._queue)):
+                return False
+            track = self._queue[self._current_index]
+            if not track.voice_track_id or not track.vt_filename:
+                return False
+            duration = self._duration
+            if duration <= 0:
+                return False
+            position = self._get_position()
+            trigger_pos = self._resolve_vt_trigger_pos(track, duration)
+            return position >= (trigger_pos - max(0.0, window_sec))
+
+    def _should_trigger_voice_track(self, track: TrackData, position: float, duration: float) -> bool:
+        """Decide whether to start the track's voice track now, deferring if an overlay is active."""
+        if not track.voice_track_id or self._vt_triggered or duration <= 0:
+            return False
+        trigger_pos = self._resolve_vt_trigger_pos(track, duration)
+        if position < trigger_pos:
+            return False
+        if self.is_overlay_active() and (duration - position) > 0.5:
+            return False
+        return True
 
     def _start_voice_track(self, track: TrackData):
         """Start playing a voice track attached to the current track."""
@@ -2532,19 +2591,7 @@ class RadioEngine:
                         if item_json:
                             import json
                             data = json.loads(item_json)
-                            track = TrackData(
-                                id=data.get("id", ""),
-                                filename=data.get("filename", ""),
-                                artist=data.get("artist", "Unknown"),
-                                title=data.get("title", "Unknown"),
-                                duration=data.get("duration", 0.0),
-                                is_scheduled=data.get("is_scheduled", False),
-                                voice_track_id=data.get("voice_track_id"),
-                                vt_filename=data.get("vt_filename"),
-                                vt_intro_overlap=data.get("vt_intro_overlap", 0.0),
-                                vt_outro_overlap=data.get("vt_outro_overlap", 0.0)
-                            )
-                            self._queue.append(track)
+                            self._queue.append(_track_from_dict(data))
                             self.save_local_queue()
                     except Exception as e:
                         logger.error(f"Error popping for crossfade: {e}")
@@ -2570,6 +2617,7 @@ class RadioEngine:
                 self.next()
                 return
 
+            self._hydrate_track_cue_points_sync(next_track)
             next_cue_in = (next_track.cue_in_ms / 1000.0) if getattr(next_track, "cue_in_ms", 0) > 0 else 0.0
             self._next_player = PyAVPlayer(filepath, volume=self._volume, seek_position=next_cue_in)
             self._next_player.start()
@@ -2763,7 +2811,12 @@ class RadioEngine:
                      voice_track_id: Optional[str] = None,
                      vt_filename: Optional[str] = None,
                      vt_intro_overlap: float = 0.0,
-                     vt_outro_overlap: float = 0.0) -> TrackData:
+                     vt_outro_overlap: float = 0.0,
+                     cue_in_ms: int = 0,
+                     intro_ms: int = 0,
+                     mix_out_ms: int = -1,
+                     cue_out_ms: int = -1,
+                     segue: Optional[Dict[str, Any]] = None) -> TrackData:
         """Add a track to the end of the queue."""
         path = Path(filename)
         if not path.is_absolute():
@@ -2805,6 +2858,11 @@ class RadioEngine:
             vt_filename=vt_filename,
             vt_intro_overlap=vt_intro_overlap,
             vt_outro_overlap=vt_outro_overlap,
+            cue_in_ms=int(cue_in_ms or 0),
+            intro_ms=int(intro_ms or 0),
+            mix_out_ms=int(mix_out_ms if mix_out_ms is not None else -1),
+            cue_out_ms=int(cue_out_ms if cue_out_ms is not None else -1),
+            segue=segue,
         )
 
         with self._lock:
@@ -2814,6 +2872,104 @@ class RadioEngine:
         self._broadcast_status()
         self.save_local_queue()
         return track
+
+    def sync_track_cue_points(
+        self,
+        track_id: str,
+        filepath: str,
+        cue_in_ms: int = 0,
+        intro_ms: int = 0,
+        mix_out_ms: int = -1,
+        cue_out_ms: int = -1,
+    ) -> int:
+        """Update cue points in-place for matching tracks already in the live queue."""
+        target_name = Path(filepath).name if filepath else ""
+        updated = 0
+        with self._lock:
+            for item in self._queue:
+                item_path = getattr(item, "filename", "") or ""
+                if (
+                    (track_id and getattr(item, "id", "") == track_id)
+                    or (filepath and item_path == filepath)
+                    or (target_name and Path(item_path).name == target_name)
+                ):
+                    item.cue_in_ms = int(cue_in_ms or 0)
+                    item.intro_ms = int(intro_ms or 0)
+                    item.mix_out_ms = int(mix_out_ms if mix_out_ms is not None else -1)
+                    item.cue_out_ms = int(cue_out_ms if cue_out_ms is not None else -1)
+                    updated += 1
+        if updated:
+            self.save_local_queue()
+        return updated
+
+    async def async_hydrate_track_cue_points(self, track: TrackData) -> None:
+        """Fetch latest cue points from MusicTrack in DB for a single TrackData."""
+        if not track or not getattr(track, "filename", ""):
+            return
+        try:
+            from sqlalchemy import select, or_
+            from app.database import get_session_sync
+            from app.models.models import MusicTrack
+
+            sf = get_session_sync()
+            if sf is None:
+                return
+
+            fp = track.filename
+            fn = Path(fp).name if fp else ""
+            tid = getattr(track, "id", "") or ""
+            conds = [MusicTrack.filepath == fp]
+            if tid:
+                conds.append(MusicTrack.id == tid)
+            if fn:
+                conds.append(MusicTrack.filename == fn)
+
+            async with sf() as session:
+                res = await session.execute(
+                    select(
+                        MusicTrack.cue_in_ms,
+                        MusicTrack.intro_ms,
+                        MusicTrack.mix_out_ms,
+                        MusicTrack.cue_out_ms,
+                    )
+                    .where(MusicTrack.station_id == self.station_id, or_(*conds))
+                    .limit(1)
+                )
+                row = res.first()
+                if row:
+                    ci, intr, mo, co = row
+                    track.cue_in_ms = int(ci or 0)
+                    track.intro_ms = int(intr or 0)
+                    track.mix_out_ms = int(mo if mo is not None else -1)
+                    track.cue_out_ms = int(co if co is not None else -1)
+        except Exception as e:
+            logger.debug(f"Cue point hydration skipped: {e}")
+
+    async def async_hydrate_index_cue_points(self, index: Optional[int] = None) -> None:
+        """Async helper for FastAPI routes/WS handlers before starting playback."""
+        target_track = None
+        with self._lock:
+            idx = (0 if self._current_index < 0 else self._current_index) if index is None else index
+            if 0 <= idx < len(self._queue):
+                target_track = self._queue[idx]
+        if target_track is not None:
+            await self.async_hydrate_track_cue_points(target_track)
+
+    def _hydrate_track_cue_points_sync(self, track: TrackData) -> None:
+        """Hydrate cue points safely from background engine threads without deadlocking the event loop."""
+        loop = getattr(self, "_event_loop", None)
+        if loop is None or not loop.is_running():
+            return
+        try:
+            asyncio.get_running_loop()
+            # Already on an asyncio event loop thread; skip blocking wait (async callers hydrate beforehand)
+            return
+        except RuntimeError:
+            pass
+        try:
+            asyncio.run_coroutine_threadsafe(self.async_hydrate_track_cue_points(track), loop).result(timeout=1.5)
+        except Exception as e:
+            logger.debug(f"Sync cue point hydration skipped: {e}")
 
     def insert_track(self, filename: str, position: str = "queue_after_current",
                      run_immediately: bool = False, shuffle: bool = False,

@@ -12,7 +12,9 @@
 [![PyAV](https://img.shields.io/badge/PyAV-13-9C27B0?logo=ffmpeg&logoColor=white)](https://pyav.org)
 [![License](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
-Cloud-native web-based radio automation software.
+Cloud Radio ALOM is a web-based radio automation system for running 24/7 internet or FM/AM stations from Docker.
+
+Instead of requiring a desktop automation app on a studio PC, the server handles audio decoding, mixing, crossfades, scheduling, and Icecast/HLS streaming (PyAV, NumPy, SciPy), while operators control the live queue, cart wall, voice tracks, and library from a Next.js web console. PostgreSQL stores tracks, cue/hook points, saved playlists, schedules, and UI preferences per station, and Redis manages the live playback queue and real-time status updates.
 
 ---
 
@@ -84,9 +86,10 @@ Cloud-native web-based radio automation software.
 │  ┌────────────────────────────────────┴──────────────────────────────────────────────┐  │
 │  │  EngineRegistry (Multi-Station: dict[station_id, StationRuntime])                 │  │
 │  │  ┌──────────────────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ RadioEngine (PyAV + NumPy) + RadioScheduler + DSPChain + AuxPlayer (per ID)  │ │  │
-│  │  │ • Crossfade / Cue In / Auto Intro / Mic Mixer + Loop Bed / Silence & DTMF   │ │  │
-│  │  └──────┬──────────────────────┬───────────────────────┬────────────────────────┘ │  │
+│  │ RadioEngine (PyAV + NumPy) + RadioScheduler + DSPChain + AuxPlayer (per ID)  │ │  │
+│  │ • Crossfade / Cue In (DB-hydrated) / Auto Intro / Voice-Overlay-Teaser Guard │ │  │
+│  │ • Mic Mixer + Loop Bed / Silence & DTMF Detection                            │ │  │
+│  └──────┬──────────────────────┬───────────────────────┬────────────────────────┘ │  │
 │  └─────────┼──────────────────────┼───────────────────────┼──────────────────────────┘  │
 │            │                      │                       │ (Non-blocking PCM fan-out)     │
 │            │                      │                       ▼                                │
@@ -108,9 +111,9 @@ Cloud-native web-based radio automation software.
 │                         └──────────────────┘  └────────────────────┘                      │
 │                                                                                          │
 │  ┌──────────────────────────────────────────────────────────────────────────────────┐  │
-│  │  Background Workers (asyncio / ThreadPoolExecutor)                               │  │
+│  │  Background Workers (asyncio / ThreadPoolExecutor / Spawn ProcessPool)           │  │
 │  │  • RSS Fetcher (Audio Enclosures + Text Headlines → Piper TTS Bulletins)         │  │
-│  │  • BPMScanner & LUFSScanner (ThreadPoolExecutor off-loop)                        │  │
+│  │  • BPMScanner & LUFSScanner (auto-recovery from BrokenProcessPool poison-pills)  │  │
 │  │  • Auto-DJ Pro (Per-Station Format Clocks + Power/Recurrent/Gold + Anti-Repeat)  │  │
 │  └──────────────────────────────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────────────────────────────────────────────────────────────┘
@@ -119,7 +122,7 @@ Cloud-native web-based radio automation software.
 ### Audio Pipeline
 
 ```
-MP3/FLAC/WAV/OGG File
+MP3/FLAC/WAV/OGG/WMA & Video Audio Containers
         │
         ▼
   ┌─────────────┐
@@ -589,6 +592,7 @@ On first startup, a default administrator account is created automatically:
 | `/api/library/scan-bpm/status` | GET | Get background BPM scan progress |
 | `/api/library/duplicates` | GET | Detect exact (`file_hash`) and similar (`artist + title`) duplicates |
 | `/api/library/tracks` | GET | Get library tracks (pagination, search, filters) |
+| `/api/library/tracks/by-path` | GET | Look up a library track by its `filepath` or `filename` |
 | `/api/library/tracks/{id}` | GET | Get track details |
 | `/api/library/tracks/{id}` | PUT | Update track metadata |
 | `/api/library/tracks/{id}` | DELETE | Delete a track from the library |
@@ -763,6 +767,13 @@ On first startup, a default administrator account is created automatically:
 
 ### Voice Tracking & Segue Editor
 
+The **Visual Segue Editor (3-Track Mix-Minus)** (accessible via right-click on any track in the live **Playlist** queue) provides a synchronized 3-track timeline to fine-tune transitions between:
+1. **Outgoing Track** (last ~20s of the previous track)
+2. **Voice Track + Ducking Envelope** (optional voice-over and automatic background music attenuation)
+3. **Incoming Track** (first ~20s of the next track)
+
+Operators can adjust `offset_ms` (voice-track timing offset), `duck_level` (music attenuation during speech), `fade_in_ms`, and `fade_out_ms`, preview the mix locally, and persist the segue configuration per queue position.
+
 | Endpoint | Method | Description |
 |---|---|---|
 | `/api/voicetrack/` | GET | List available voice tracks |
@@ -771,7 +782,9 @@ On first startup, a default administrator account is created automatically:
 | `/api/voicetrack/{id}/audio` | GET | Download or play voice track audio |
 | `/api/voicetrack/{id}` | PUT | Update voice track metadata |
 | `/api/voicetrack/segue/{queue_index}` | GET | Get segue/crossfade parameters for a queue position |
-| `/api/voicetrack/segue` | POST | Save segue/crossfade parameters between adjacent tracks |
+| `/api/voicetrack/segue/{queue_index}/waveforms` | GET | Get normalized transition waveform peaks for outgoing, voice track, and incoming tracks |
+| `/api/voicetrack/segue` | POST | Save segue/crossfade parameters between adjacent tracks (Redis + live queue) |
+| `/api/voicetrack/segue/preview` | POST | Render an authenticated 3-track WAV mix preview using current slider/drag parameters |
 | `/api/waveform` | GET | Generate or fetch waveform peak data |
 
 ### TTS (Time, Temperature & Bulletins)
@@ -833,6 +846,7 @@ On first startup, a default administrator account is created automatically:
 | `/api/stream/hls/{station_slug}/index.m3u8` | GET | Public HLS live playlist for a specific station slug |
 | `/api/stream/hls/{station_slug}/{segment_name}` | GET | Public HLS MPEG-TS segment for a specific station slug |
 | `/api/aux/status` | GET | Get status of AUX players |
+| `/api/aux/browse` | GET | Single-level folder autocomplete (`/` prefix) or PostgreSQL `MusicTrack` search for AUX 1 & 2 |
 | `/api/aux/{slot}/play` | POST | Play an audio file in an AUX player slot |
 | `/api/aux/{slot}/stop` | POST | Stop an AUX player slot |
 | `/api/aux/{slot}/volume` | PUT | Set AUX player slot volume |
@@ -1019,13 +1033,16 @@ The browser sends binary PCM chunks, and the server mixes them into the main out
 - **DTMF Tone Triggers** (real-time Goertzel DSP detection on remote audio streams)
 - **Automatic Podcast & News Downloads (RSS Fetcher)**
 - **Network Relay** (live external Shoutcast/Icecast retransmission with <0.5s local Auto-DJ fallback and auto-recovery, supporting `GLOBAL_RELAY` and `EVENT_RELAY`)
-- **Cue Points, Auto-Trim & PFL** (`cue_in_ms`, `intro_ms`, `mix_out_ms`, `cue_out_ms` editing on waveform, automatic silence trimming, and local browser PFL pre-listening via HTTP `Range`)
+- **Cue Points, Hook Editor, Auto-Trim & PFL** (`hook_in`, `hook_out`, `cue_in_ms`, `intro_ms`, `mix_out_ms`, `cue_out_ms` editing on waveform — accessible both from **Music Library** and via right-click context menu on any track in the live **Playlist** queue — plus automatic silence trimming and local browser PFL pre-listening via HTTP `Range`)
 - **Auto-DJ Pro & Hourly Format Clocks** (strict anti-repetition rules by artist, title, genre, and BPM against `playback_logs`, weighted track selection, and hourly clocks with backtiming)
 - **Commercial Ad Scheduler** (Hour × Minute schedule grid, campaign date validity, competitor **Category Clash** prevention, automatic intro/outro sweepers, and **Proof of Performance** exports)
 - **Advanced Scheduler Commands & Batch Tools** (`enable_autodj`, `disable_autodj`, `start_relay`, `stop_relay`, `play_random_category`, `scan_library`, plus multi-select batch Auto-Trim and metadata updates)
 - **External Metadata Webhooks & Public Widgets** (async anti-SSRF JSON/XML/TXT webhook dispatcher and read-only `/api/public/now-playing` & `/api/public/history` endpoints)
 - **Multiband Broadcast DSP & FM Presets** (3-band Linkwitz-Riley LR4 crossover, per-band compression, soft `tanh` limiter, and `FM Pop/Hit`, `Talk/News`, `Warm Classic`, `Transparent Broadcast` presets)
-- **Segue Editor** (visual crossfade & overlap editor for adjacent queue items and voice tracks)
+- **Visual Segue Editor (3-Track Mix-Minus)** — inspect real transition waveforms, drag Voice Track offset and crossfade overlap directly on the timeline, preview the rendered WAV mix, and save segue settings with your playlists (`playlist_tracks.segue_json`).
+- **Voice / Overlay / Teaser Guard** — prevents scheduled overlays, voice tracks, and teasers from talking over each other regardless of which one starts first.
+- **AUX 1 & 2 Autocomplete** — type `/` to browse allowed media folders one level at a time, or type a song/artist to search the library.
+- **Persistent Studio Layout** — split view and side-panel widths are saved per station in PostgreSQL (`/api/settings/ui`), so the layout stays the same across browsers.
 - **Studio Controllers** (Web MIDI and keyboard shortcut mappings via `/api/settings/controllers`)
 - **Audience Telemetry** (real-time Icecast listener stats and `/api/reports/audience` analytics)
 - **TTS Bulletins & Broadcast Outputs (RDS / TuneIn)** (on-demand/scheduled news & weather bulletins, TuneIn AIR API, and TCP/UDP RDS metadata output)

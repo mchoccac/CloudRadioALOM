@@ -320,6 +320,7 @@ async def _get_combined_queue():
                 "vt_filename": t.vt_filename,
                 "vt_intro_overlap": t.vt_intro_overlap,
                 "vt_outro_overlap": t.vt_outro_overlap,
+                "segue": getattr(t, "segue", None),
             }
             combined.append(item)
 
@@ -337,6 +338,7 @@ async def _get_combined_queue():
                     "vt_filename": item.get("vt_filename"),
                     "vt_intro_overlap": item.get("vt_intro_overlap", 0.0),
                     "vt_outro_overlap": item.get("vt_outro_overlap", 0.0),
+                    "segue": item.get("segue"),
                 })
 
     return combined

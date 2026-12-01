@@ -522,6 +522,7 @@ async def generate_teaser(session=None, start_index: int = None) -> Dict[str, An
         
         # ─── 3. Load jingles/sweepers ────────────────────────────────────
         teaser_dir = Path(settings.audio_dir) / TEASER_DIR_REL
+        teaser_dir.mkdir(parents=True, exist_ok=True)
         
         intro_jingle = await asyncio.to_thread(
             _load_audio_sync, str(teaser_dir / JINGLE_INTRO)

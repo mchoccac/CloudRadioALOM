@@ -24,6 +24,10 @@ interface ResizablePanelProps {
   collapsedWidth?: number;
   /** Optional localStorage key to persist panel width */
   storageKey?: string;
+  /** Optional server-persisted width (PostgreSQL) */
+  persistedWidth?: number;
+  /** Called when resize drag finishes */
+  onWidthChange?: (width: number) => void;
 }
 
 /**
@@ -41,6 +45,8 @@ export function ResizablePanel({
   onToggleCollapse,
   collapsedWidth = 36,
   storageKey,
+  persistedWidth,
+  onWidthChange,
 }: ResizablePanelProps) {
   const { dict } = useI18n();
   const [width, setWidth] = useState(() => {
@@ -55,6 +61,17 @@ export function ResizablePanel({
   const startXRef = useRef(0);
   const startWidthRef = useRef(0);
   const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (
+      typeof persistedWidth === 'number' &&
+      !isNaN(persistedWidth) &&
+      persistedWidth >= minWidth &&
+      persistedWidth <= maxWidth
+    ) {
+      setWidth(persistedWidth);
+    }
+  }, [persistedWidth, minWidth, maxWidth]);
 
   const handleMouseDown = useCallback(
     (e: React.MouseEvent) => {
@@ -89,12 +106,13 @@ export function ResizablePanel({
 
   const handleMouseUp = useCallback(() => {
     setIsResizing(false);
+    onWidthChange?.(width);
     if (storageKey && typeof window !== 'undefined') {
       try {
         localStorage.setItem(storageKey, String(width));
       } catch {}
     }
-  }, [storageKey, width]);
+  }, [storageKey, width, onWidthChange]);
 
   useEffect(() => {
     if (isResizing) {
@@ -113,7 +131,6 @@ export function ResizablePanel({
     };
   }, [isResizing, handleMouseMove, handleMouseUp]);
 
-  const handlePosition = side === 'right' ? 'right-0' : 'left-0';
   const handleStyle = side === 'right'
     ? 'right-0 translate-x-1/2'
     : 'left-0 -translate-x-1/2';
@@ -143,16 +160,16 @@ export function ResizablePanel({
 
           {/* Resize Handle with collapse toggle */}
           <div
-            className={`absolute top-0 ${handlePosition} w-5 h-full z-10 cursor-col-resize
+            className={`absolute top-0 ${handleStyle} w-5 h-full z-10 cursor-col-resize
               group flex items-center justify-center`}
             onMouseDown={handleMouseDown}
           >
             {/* Visual bar */}
             <div
-              className={`w-[3px] h-full rounded-full transition-colors duration-150
+              className={`w-[2px] h-full rounded-full transition-colors duration-150
                 ${isResizing
                   ? 'bg-studio-accent'
-                  : 'bg-studio-border group-hover:bg-studio-text-dim'
+                  : 'bg-studio-border/60 group-hover:bg-studio-accent/70'
                 }`}
             />
             {/* Collapse toggle button */}

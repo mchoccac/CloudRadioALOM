@@ -1,10 +1,12 @@
 import json
 import logging
 import random
+from collections import deque
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import List, Optional, Dict, Any
 
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import MusicTrack, PlaybackLog, FormatClock, FileType
@@ -46,6 +48,7 @@ class PlaylistGeneratorPro:
         self.min_genre_separation_min = 15
         self.min_bpm_separation_min = 0
         self.bpm_tolerance = 10.0
+        self._recent_selected_artists: deque[str] = deque(maxlen=15)
 
     async def get_settings(self):
         """Fetch real-time settings from Redis."""
@@ -189,6 +192,30 @@ class PlaylistGeneratorPro:
             "recent_bpms": recent_bpms,
         }
 
+    @staticmethod
+    def _effective_artist(track_or_dict: Any) -> str:
+        """Resolve artist for separation rules, inferring from filename/folder when ID3 is missing."""
+        if isinstance(track_or_dict, dict):
+            raw_artist = (track_or_dict.get("artist") or "").strip().lower()
+            filename = track_or_dict.get("filename") or ""
+            filepath = track_or_dict.get("filepath") or filename
+        else:
+            raw_artist = (getattr(track_or_dict, "artist", None) or "").strip().lower()
+            filename = getattr(track_or_dict, "filename", None) or ""
+            filepath = getattr(track_or_dict, "filepath", None) or filename
+
+        if raw_artist and raw_artist != "unknown artist":
+            return raw_artist
+
+        stem = Path(filename or filepath).stem
+        if " - " in stem:
+            inferred = stem.split(" - ", 1)[0].strip().lower()
+            if inferred:
+                return inferred
+
+        parent = Path(filepath).parent.name.strip().lower() if filepath else ""
+        return parent or "unknown artist"
+
     def _filter_candidates(
         self,
         candidates: List[MusicTrack],
@@ -198,7 +225,7 @@ class PlaylistGeneratorPro:
     ) -> List[MusicTrack]:
         eligible = []
         for t in candidates:
-            artist_l = (t.artist or "").strip().lower()
+            artist_l = self._effective_artist(t)
             title_l = (t.title or "").strip().lower()
             genre_l = (t.genre or "").strip().lower()
 
@@ -231,8 +258,8 @@ class PlaylistGeneratorPro:
             select(MusicTrack)
             .outerjoin(FileType, MusicTrack.file_type_id == FileType.id)
             .where(MusicTrack.category == target_category, MusicTrack.disabled == False, music_ft_filter, *date_filter)
-            .order_by(MusicTrack.last_played.asc().nullsfirst())
-            .limit(50)
+            .order_by(MusicTrack.last_played.asc().nullsfirst(), func.random())
+            .limit(100)
         )
         candidates = (await session.execute(query)).scalars().all()
 
@@ -242,8 +269,8 @@ class PlaylistGeneratorPro:
                 select(MusicTrack)
                 .outerjoin(FileType, MusicTrack.file_type_id == FileType.id)
                 .where(MusicTrack.disabled == False, music_ft_filter, *date_filter)
-                .order_by(MusicTrack.last_played.asc().nullsfirst())
-                .limit(50)
+                .order_by(MusicTrack.last_played.asc().nullsfirst(), func.random())
+                .limit(100)
             )
             candidates = (await session.execute(query_fb)).scalars().all()
 
@@ -257,16 +284,22 @@ class PlaylistGeneratorPro:
             candidates = daypart_candidates
 
         history = await self._get_recent_history(session, now)
+        if self.min_artist_separation_min > 0:
+            history["artists"].update(self._recent_selected_artists)
 
-        # Lookahead: also block artists/titles already sitting in radio_queue
+        # Lookahead: also block artists/titles already sitting in station queue
         redis = get_redis()
         if redis:
             try:
-                queued_raw = await redis.lrange("radio_queue", 0, -1)
+                from app.services.redis_queue import queue_key
+                queued_raw = await redis.lrange(queue_key(self.station_id), 0, -1)
+                if not queued_raw:
+                    queued_raw = await redis.lrange("radio_queue", 0, -1)
                 for raw_item in queued_raw:
                     qd = json.loads(raw_item)
-                    if qd.get("artist"):
-                        history["artists"].add(qd["artist"].strip().lower())
+                    eff_artist = self._effective_artist(qd)
+                    if eff_artist:
+                        history["artists"].add(eff_artist)
                     if qd.get("title"):
                         history["titles"].add(qd["title"].strip().lower())
             except Exception:
@@ -292,6 +325,9 @@ class PlaylistGeneratorPro:
 
         selected_track.last_played = now
         selected_track.playcount += 1
+        eff_selected_artist = self._effective_artist(selected_track)
+        if eff_selected_artist:
+            self._recent_selected_artists.append(eff_selected_artist)
 
         self.clock_index = (self.clock_index + 1) % len(active_clock)
         await self.save_settings()

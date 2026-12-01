@@ -231,7 +231,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
       name: name || defaultName,
       action: selectedAction,
       filename: needsFile ? selectedFile : undefined,
-      overlay: selectedAction === 'play' ? overlay : false,
+      overlay,
       intro_file: needsFile ? (introFile || undefined) : undefined,
       outro_file: needsFile ? (outroFile || undefined) : undefined,
       enabled,
@@ -240,7 +240,7 @@ function AddEventModal({ files, editEvent, onClose, onSave }: AddEventModalProps
       pause_playlist: pausePlaylist,
       shuffle_before_insert: shuffleBeforeInsert,
       insert_position: insertPosition,
-      playlist_volume: (selectedAction === 'play' && overlay) ? playlistVolume : undefined,
+      playlist_volume: overlay ? playlistVolume : undefined,
       trigger_type: triggerType,
       dtmf_sequence: triggerType === 'dtmf' ? (dtmfSequence || undefined) : undefined,
     };

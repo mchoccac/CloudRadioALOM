@@ -3,9 +3,7 @@ import type { Config } from 'tailwindcss'
 const config: Config = {
   darkMode: 'class',
   content: [
-    './src/pages/**/*.{js,ts,jsx,tsx,mdx}',
-    './src/components/**/*.{js,ts,jsx,tsx,mdx}',
-    './src/app/**/*.{js,ts,jsx,tsx,mdx}',
+    './src/**/*.{js,ts,jsx,tsx,mdx}',
   ],
   theme: {
     extend: {
@@ -15,6 +13,7 @@ const config: Config = {
           'bg': 'rgb(var(--studio-bg-rgb) / <alpha-value>)',
           'surface': 'rgb(var(--studio-surface-rgb) / <alpha-value>)',
           'surface-2': 'rgb(var(--studio-surface-2-rgb) / <alpha-value>)',
+          'surface-3': 'rgb(var(--studio-surface-3-rgb) / <alpha-value>)',
           'border': 'rgb(var(--studio-border-rgb) / <alpha-value>)',
           'text': 'rgb(var(--studio-text-rgb) / <alpha-value>)',
           'text-dim': 'rgb(var(--studio-text-dim-rgb) / <alpha-value>)',
